@@ -15,6 +15,9 @@ jobs:
       - name: Show Xcode version
         run: xcodebuild -version
 
+      - name: Clean previous dylibs
+        run: rm -rf build
+
       - name: Build iOS15 + iOS14 dylibs
         run: make all
 
