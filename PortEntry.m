@@ -1964,7 +1964,7 @@ static void installEarnEnergyCollector(id controller) {
 
     [self.view addSubview:grabber];
     UILabel *versionLabel = [[UILabel alloc] init];
-    versionLabel.text = @"当前版本：v3.3.4-chouche（抽抽乐自动任务版）";
+    versionLabel.text = @"当前版本：v3.3.5-chouche（抽抽乐自动任务版）";
     versionLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
     versionLabel.textColor = [UIColor systemGray2Color];
     versionLabel.textAlignment = NSTextAlignmentCenter;
@@ -2817,11 +2817,21 @@ static void portViewDidAppear(id self, SEL _cmd, BOOL animated) {
     if (isChouchouURL(url) && manager.enableAutoChouchou) {
         id bridge = rewardBridgeFromController(self) ?: forestBridgeFromController(self);
         if (bridge && [bridge respondsToSelector:@selector(_doFlushMessageQueue:url:)]) {
+            BOOL isFirstBind = (manager.manorBridge != bridge);
             manager.manorBridge = bridge;
+            manager.chouchouPageActive = YES;
             [manager markManorPageActive:url.absoluteString];
-            [manager recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：已进入活动页，开关已开启，开始自动做任务攒抽奖机会（游戏/捐赠任务跳过，不自动抽奖）| %@", url.absoluteString]];
+            if (isFirstBind) {
+                [manager recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：已进入活动页，开关已开启，开始自动做任务攒抽奖机会（游戏/捐赠任务跳过，不自动抽奖）| %@", url.absoluteString]];
+            }
         } else {
-            [manager recordStage:@"🐔 抽抽乐：未取到 H5 Bridge，稍后重试拉取任务"];
+            // 页面刚打开时 Bridge 常常还没就绪，重试几次即可，日志 60 秒内只提示一次，避免刷屏
+            static NSTimeInterval lastNoBridgeLog = 0;
+            NSTimeInterval nbNow = [[NSDate date] timeIntervalSince1970];
+            if (nbNow - lastNoBridgeLog > 60) {
+                lastNoBridgeLog = nbNow;
+                [manager recordStage:@"🐔 抽抽乐：页面 Bridge 还未就绪，正在重试..."];
+            }
         }
         // 抽抽乐页是独立 H5，Bridge 与任务列表都可能晚于页面加载完成，多档延时兜底重拉
         NSArray<NSNumber *> *delays = @[@500, @1500, @3000, @6000];
