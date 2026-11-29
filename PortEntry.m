@@ -1621,7 +1621,7 @@ static void installEarnEnergyCollector(id controller) {
     UIButton *manorTasks = [self settingsButtonWithTitle:@"蚂蚁庄园（自动日常）" detail:@"进入庄园自动签到、答题、做任务、喂小鸡与收饲料" icon:@"oval.portrait.fill" action:nil];
     UISwitch *manorTasksSwitch = [[UISwitch alloc] init]; manorTasksSwitch.on = AntForestManager.sharedInstance.enableAutoManor; manorTasksSwitch.translatesAutoresizingMaskIntoConstraints = NO; [manorTasksSwitch addTarget:self action:@selector(toggleAutoManor:) forControlEvents:UIControlEventValueChanged]; [manorTasks addSubview:manorTasksSwitch];
     
-    UIButton *chouchouTasks = [self settingsButtonWithTitle:@"庄园抽抽乐" detail:@"进入抽抽乐自动做任务、自动领取抽奖机会；游戏与捐赠类任务自动跳过（不会自动消耗机会）" icon:@"sparkles" action:nil];
+    UIButton *chouchouTasks = [self settingsButtonWithTitle:@"庄园抽抽乐" detail:@"进入抽抽乐自动做抽抽乐任务、领取抽奖机会；庄园饲料任务与游戏/捐赠类任务自动跳过（不自动抽奖）" icon:@"sparkles" action:nil];
     UISwitch *chouchouTasksSwitch = [[UISwitch alloc] init]; chouchouTasksSwitch.on = AntForestManager.sharedInstance.enableAutoChouchou; chouchouTasksSwitch.translatesAutoresizingMaskIntoConstraints = NO; [chouchouTasksSwitch addTarget:self action:@selector(toggleAutoChouchou:) forControlEvents:UIControlEventValueChanged]; [chouchouTasks addSubview:chouchouTasksSwitch];
     
     UIButton *patrolNew = [self settingsButtonWithTitle:@"新版保护地（大富翁）" detail:@"手动进入保护地后自动完成更多巡护步数任务" icon:@"dice.fill" action:nil];
@@ -1964,7 +1964,7 @@ static void installEarnEnergyCollector(id controller) {
 
     [self.view addSubview:grabber];
     UILabel *versionLabel = [[UILabel alloc] init];
-    versionLabel.text = @"当前版本：v3.3.3-chouche（抽抽乐自动任务版）";
+    versionLabel.text = @"当前版本：v3.3.4-chouche（抽抽乐自动任务版）";
     versionLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
     versionLabel.textColor = [UIColor systemGray2Color];
     versionLabel.textAlignment = NSTextAlignmentCenter;

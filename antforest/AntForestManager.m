@@ -5916,7 +5916,11 @@ static BOOL isChouchouPageURL(NSString *urlString) {
     NSString *url = self.manorH5Url ?: @"https://66666674.h5app.alipay.com/www/index.html";
     NSString *claimArg = [NSString stringWithFormat:@"[{\"handlerName\":\"rpc\",\"data\":{\"operationType\":\"com.alipay.antfarm.receiveFarmTaskAward\",\"showError\":false,\"showLoading\":false,\"requestData\":[{\"requestType\":\"NORMAL\",\"sceneCode\":\"ANTFARM\",\"source\":\"H5\",\"taskId\":\"%@\",\"version\":\"1.8.2302070202.46\"}],\"getResponse\":true},\"callbackId\":\"rpc_%@.%@\"}]", taskId, timeStamp, randNum];
     [bridge _doFlushMessageQueue:claimArg url:url];
-    [self recordStage:[NSString stringWithFormat:@"蚂蚁庄园：已提交领取“%@”（任务奖励）...", title ?: taskId]];
+    if (self.chouchouPageActive) {
+        [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：已提交领取“%@”（抽奖机会）...", title ?: taskId]];
+    } else {
+        [self recordStage:[NSString stringWithFormat:@"蚂蚁庄园：已提交领取“%@”（任务奖励）...", title ?: taskId]];
+    }
 }
 
 // 抽抽乐/抽奖机会类任务识别：这类任务的奖励是"抽奖机会"而非饲料，
@@ -5969,6 +5973,42 @@ static BOOL manorChanceCanFire(NSString *key, NSInteger maxAttempts) {
     return YES;
 }
 
+// 抽抽乐专属任务识别。
+// 关键事实：抽抽乐页与庄园主页共用 com.alipay.antfarm.listFarmTask（sceneCode = ANTFARM），
+// 服务端返回的是"庄园全量任务列表"，里面混着庄园本体的饲料 / 养鸡 / 支付 / 分享任务。
+// 只有 bizKey 带抽抽乐专属特征的，才是"做任务攒抽奖机会"的抽抽乐任务；
+// 其余任务在抽抽乐页一律不做、不领，避免把饲料任务误报成"抽抽乐机会已到账"。
+static BOOL isChouchouScopedTask(NSString *bizKey, NSString *title, NSDictionary *task) {
+    NSString *key = bizKey ? [bizKey lowercaseString] : @"";
+    if ([key containsString:@"chouchou"] || [key containsString:@"chouchoule"]) return YES;
+    if ([key containsString:@"cclyx"] || [key hasPrefix:@"ccl"] || [key containsString:@"_ccl"]) return YES;
+    if ([key containsString:@"draw"] || [key containsString:@"lottery"] || [key containsString:@"prize"]) return YES;
+    if ([key containsString:@"jindou"] || [key containsString:@"villa"]) return YES;
+    if (title.length && [title containsString:@"抽抽乐"]) return YES;
+    // 奖励语义兜底：奖励名/描述明确写"机会""抽奖"的，也算抽抽乐任务
+    NSString *awardName = [NSString stringWithFormat:@"%@", task[@"awardName"] ?: task[@"awardTypeDesc"] ?: task[@"prizeName"] ?: task[@"awardDesc"] ?: @""];
+    if ([awardName containsString:@"机会"] || [awardName containsString:@"抽奖"]) return YES;
+    return NO;
+}
+
+// 任务样本日志去重：同一个任务每天只打一次，避免 9 秒轮询把同一条刷十几遍。
+static NSMutableSet<NSString *> *gChouchouSampledTasks = nil;
+static NSString *gChouchouSampledDate = nil;
+static BOOL chouchouShouldSample(NSString *key) {
+    if (!key.length) return NO;
+    if (!gChouchouSampledTasks) gChouchouSampledTasks = [NSMutableSet set];
+    NSString *today = getCurrentDateString();
+    if (![gChouchouSampledDate isEqualToString:today]) {
+        [gChouchouSampledTasks removeAllObjects];
+        gChouchouSampledDate = [today copy];
+    }
+    NSString *k = [@"SAMPLE:" stringByAppendingString:key];
+    if ([gChouchouSampledTasks containsObject:k]) return NO;
+    if (gChouchouSampledTasks.count >= 120) return NO;
+    [gChouchouSampledTasks addObject:k];
+    return YES;
+}
+
 - (void)handleManorTaskList:(NSArray *)taskList {
     if (!isWithinTaskActiveHours()) return;
     if (![self manorTaskPipelineEnabled] || !taskList.count) return;
@@ -5980,20 +6020,13 @@ static BOOL manorChanceCanFire(NSString *key, NSInteger maxAttempts) {
     
     initDailyTaskCache();
     
-    // 抽抽乐任务清单概览（20 秒节流），方便真机确认"是否真的拉到了任务"
-    if (self.chouchouPageActive) {
-        static NSTimeInterval lastCCSummary = 0;
-        NSTimeInterval ccNow = [[NSDate date] timeIntervalSince1970];
-        if (ccNow - lastCCSummary > 20) {
-            lastCCSummary = ccNow;
-            [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：本轮拉到 %lu 个任务，开始自动做任务 / 领取抽奖机会", (unsigned long)taskList.count]];
-        }
-    }
-    
     NSInteger taskDelayIndex = 0;
     NSInteger chanceFiredCount = 0;
     NSInteger currentStock = self.lastManorFoodStock;
     NSInteger limit = self.lastManorFoodStockLimit > 0 ? self.lastManorFoodStockLimit : 1800;
+    // 抽抽乐本轮的分类计数，用于最后打一行汇总（不再逐条刷屏）
+    NSInteger ccChanceTotal = 0, ccReceived = 0, ccTodo = 0, ccClaimPending = 0, ccSkipped = 0;
+    BOOL onChouchouPage = self.chouchouPageActive;
     
     for (NSDictionary *task in taskList) {
         if (![task isKindOfClass:NSDictionary.class]) continue;
@@ -6003,26 +6036,39 @@ static BOOL manorChanceCanFire(NSString *key, NSInteger maxAttempts) {
         NSString *title = task[@"title"] ?: (bizKey.length ? bizKey : taskId);
         NSString *mode = task[@"taskMode"] ?: @"";
         NSInteger award = [task[@"awardCount"] integerValue] ?: ([task[@"canReceiveAwardCount"] integerValue] ?: 90);
-        // 当前是否在抽抽乐活动页：该页所有任务奖励都是"抽奖机会/金豆"，
-        // 与庄园饲料背包毫无关系，必须整页按机会任务处理。
-        BOOL onChouchouPage = self.chouchouPageActive;
+        
+        // 抽抽乐页：列表里绝大部分是庄园本体的饲料/养鸡/支付任务，只处理抽抽乐专属任务。
+        // 判不准的任务先跳过，并把原始字段打一次样本日志，便于后续精确补白名单。
+        if (onChouchouPage && !isChouchouScopedTask(bizKey, title, task)) {
+            ccSkipped++;
+            if (chouchouShouldSample(taskId.length ? taskId : bizKey)) {
+                NSString *awardUnit = [NSString stringWithFormat:@"%@", task[@"awardUnit"] ?: task[@"unit"] ?: @""];
+                [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐·任务样本 bizKey=%@ | 状态=%@ | 奖励=%@%@ | 模式=%@ | 标题=%@",
+                                   bizKey.length ? bizKey : @"(空)",
+                                   status.length ? status : @"(空)",
+                                   @(award), awardUnit.length ? awardUnit : @"",
+                                   mode.length ? mode : @"(空)",
+                                   title]];
+            }
+            continue;
+        }
+        
+        // 抽抽乐页留下来的都是抽抽乐任务，奖励就是抽奖机会/金豆，与饲料背包无关。
         BOOL isChanceTask = onChouchouPage ? YES : isManorChanceTask(bizKey, title, task);
-        // 奖励语义判断：机会一般是 1~3 次，饲料是几十上百克。
-        // 只有"机会型奖励"才跳过饲料背包溢出保护；bizKey 带 chouchou 但 award 是 90g 的，
-        // 实际仍可能是饲料奖励，必须继续受背包上限约束，否则会白白溢出浪费。
-        // 抽抽乐页例外：整页没有饲料背包，一律按机会奖励处理。
         BOOL treatAsChanceReward = onChouchouPage || (isChanceTask && award > 0 && award <= 10);
+        if (onChouchouPage) ccChanceTotal++;
         
         if ([status isEqualToString:@"RECEIVED"]) {
-            if (isChanceTask) {
-                [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：任务“%@”机会已到账（状态 RECEIVED），无需重复领取", title]];
-            }
+            // RECEIVED 表示"今天早就领过了"，只是历史状态，绝不能写成"机会已到账"。
+            // 逐条打印会在每轮轮询里重复刷屏，这里改为计数，最后汇总一行。
+            if (isChanceTask) ccReceived++;
             if ([bizKey isEqualToString:@"ANSWER"]) {
                 NSString *today = getCurrentDateString();
                 [[NSUserDefaults standardUserDefaults] setObject:today forKey:@"lastManorAnswerDate"];
             }
             continue;
         }
+        if (onChouchouPage && [status isEqualToString:@"FINISHED"]) ccClaimPending++;
         
         if ([status isEqualToString:@"FINISHED"]) {
             if (taskId.length) {
@@ -6065,6 +6111,7 @@ static BOOL manorChanceCanFire(NSString *key, NSInteger maxAttempts) {
         }
         
         if ([status isEqualToString:@"TODO"]) {
+            if (onChouchouPage) ccTodo++;
             if ([bizKey isEqualToString:@"ANSWER"]) {
                 NSString *today = getCurrentDateString();
                 NSString *lastAnswerDate = [[NSUserDefaults standardUserDefaults] stringForKey:@"lastManorAnswerDate"];
@@ -6137,6 +6184,21 @@ static BOOL manorChanceCanFire(NSString *key, NSInteger maxAttempts) {
                     });
                     taskDelayIndex++;
                 }
+            }
+        }
+    }
+    
+    // 抽抽乐：用一行汇总代替逐条刷屏（60 秒节流）。
+    // 之前每 9 秒重拉一次就把 39 个任务全打一遍，日志里 100 条大部分是重复的。
+    if (onChouchouPage) {
+        static NSTimeInterval lastCCSummary = 0;
+        NSTimeInterval ccNow = [[NSDate date] timeIntervalSince1970];
+        if (ccNow - lastCCSummary > 60) {
+            lastCCSummary = ccNow;
+            [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：共 %lu 个任务 → 抽抽乐任务 %ld 个（今日已领 %ld / 待做 %ld / 待领 %ld），跳过庄园饲料等无关任务 %ld 个",
+                               (unsigned long)taskList.count, (long)ccChanceTotal, (long)ccReceived, (long)ccTodo, (long)ccClaimPending, (long)ccSkipped]];
+            if (ccChanceTotal == 0) {
+                [self recordStage:@"🐔 抽抽乐：本轮没有识别到抽抽乐专属任务，已全部跳过（不会去动庄园的饲料任务）。如果页面上确实还有可做的任务，请把上面的「任务样本」日志发给我，我按真实 bizKey 精确补识别规则。"];
             }
         }
     }
