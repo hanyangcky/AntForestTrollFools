@@ -74,6 +74,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property (assign, nonatomic) BOOL enableAutoAIFish; // AI摸鱼自动任务与摸鱼次数
 @property (assign, nonatomic) BOOL enableAutoFarmTasks; // 芭芭农场做任务集肥料与小鸡肥料自动领取
 @property (assign, nonatomic) BOOL enableAutoManor; // 蚂蚁庄园全自动日常（签到、小课堂答题、领饲料、喂小鸡与收肥料）
+@property (assign, nonatomic) BOOL enableAutoChouchou; // 庄园·抽抽乐自动做任务攒抽奖机会（不自动抽奖）
+@property (assign, nonatomic) BOOL chouchouPageActive; // 当前停留页面是否为抽抽乐活动页
+-(BOOL)manorTaskPipelineEnabled; // 庄园任务通道是否可用（庄园开关 或 抽抽乐开关+当前在抽抽乐页）
 @property (nonatomic, weak) id manorBridge; // 蚂蚁庄园 H5 Bridge
 @property (nonatomic, copy) NSString *manorH5Url; // 蚂蚁庄园当前 URL
 @property (nonatomic, copy) NSString *lastManorFarmId; // 庄园 ID
@@ -149,7 +152,10 @@ NS_ASSUME_NONNULL_BEGIN
 -(void)feedManorChicken;
 -(void)collectManorChickenManure;
 
-// 抽抽乐 v3.3.0：庄园 listFarmTask/doFarmTask/receiveFarmTaskAward 体系（.m 中实现，供 PortEntry 调用）
+// 抽抽乐 v3.3.2：庄园 listFarmTask/doFarmTask/receiveFarmTaskAward 体系（.m 中实现，供 PortEntry 调用）
+// 进入庄园或抽抽乐页面时先调用 markManorPageActive:，把当前真实 H5 地址写进 manorH5Url，
+// 否则同一 WebView 内跳转后 RPC 会一直发到旧地址、服务端不回包。
+-(void)markManorPageActive:(NSString *)urlString;
 -(void)queryManorFarmTasks;
 -(void)doManorFarmTaskWithBizKey:(NSString *)bizKey;
 -(void)receiveManorFarmTaskAwardWithTaskId:(NSString *)taskId title:(NSString *)title;

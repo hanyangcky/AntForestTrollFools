@@ -1069,7 +1069,9 @@ static BOOL isNoiseProbeLog(NSString *log) {
     return [text containsString:@"66666674"] ||
            [text containsString:@"2017090512380701"] ||
            [text containsString:@"antfarm"] ||
-           [text containsString:@"ant_farm"];
+           [text containsString:@"ant_farm"] ||
+           [text containsString:@"prizemachine"] ||          // 抽抽乐活动页（庄园任务体系）
+           [text containsString:@"180020380000000182"];     // 抽抽乐宿主 appId
 }
 
 + (BOOL)isManorResponse:(id)value {
@@ -5807,11 +5809,83 @@ static NSInteger extractTaskBrowseSeconds(NSDictionary *baseInfo, NSDictionary *
     [self receiveManorFarmTaskAwardWithTaskId:taskType title:title];
 }
 
+#pragma mark - 庄园 / 抽抽乐 任务 RPC 通道
+
+// 庄园体系页面判定：庄园主页（66666674 / antfarm）与抽抽乐活动页（prizeMachine / antfarm_villa）。
+static BOOL isManorLikePageURL(NSString *urlString) {
+    if (!urlString.length) return NO;
+    NSString *text = [urlString lowercaseString];
+    return [text containsString:@"66666674"] ||
+           [text containsString:@"2017090512380701"] ||
+           [text containsString:@"antfarm"] ||
+           [text containsString:@"ant_farm"] ||
+           [text containsString:@"prizemachine"] ||
+           [text containsString:@"180020380000000182"];
+}
+
+// 抽抽乐活动页判定：prizeMachine.html / 180020380000000182 / source=antfarm_villa
+// 抽抽乐与庄园共用同一套任务 RPC（listFarmTask / doFarmTask / receiveFarmTaskAward），
+// 但页面是独立的 H5，任务奖励是"抽奖机会/金豆"，与饲料背包无关。
+static BOOL isChouchouPageURL(NSString *urlString) {
+    if (!urlString.length) return NO;
+    NSString *text = [urlString lowercaseString];
+    if ([text containsString:@"prizemachine"] ||
+        [text containsString:@"180020380000000182"] ||
+        [text containsString:@"antfarm_villa"]) return YES;
+    if ([text containsString:@"chouchou"] ||
+        [text containsString:@"chouchoule"] ||
+        [text containsString:@"%e6%8a%bd%e6%8a%bd%e4%b9%90"]) return YES;
+    return NO;
+}
+
+// 庄园任务通道总开关：庄园开关打开，或"庄园抽抽乐"开关打开且当前就在抽抽乐页。
+// 两个开关互相独立，关掉蚂蚁庄园也不会影响抽抽乐自动做任务。
+- (BOOL)manorTaskPipelineEnabled {
+    if (self.enableAutoManor) return YES;
+    if (self.enableAutoChouchou && self.chouchouPageActive) return YES;
+    return NO;
+}
+
+// 标记"当前停留在庄园/抽抽乐页面"，同时刷新 RPC 路由用的 H5 地址。
+// 修复点：旧代码只在 Bridge 对象发生变化时才写 manorH5Url。
+// 同一个 WebView 内从庄园主页跳到抽抽乐时 Bridge 不变，地址会一直是旧的，
+// 后续 listFarmTask / doFarmTask / receiveFarmTaskAward 就全发到过期页面，服务端不回包。
+- (void)markManorPageActive:(NSString *)urlString {
+    if (urlString.length) {
+        self.manorH5Url = urlString;
+    }
+    // 进入/离开抽抽乐页时同步页面态，供任务通道开关与奖励语义判断使用
+    self.chouchouPageActive = isChouchouPageURL(urlString);
+}
+
+// 取可用于发庄园任务 RPC 的 Bridge。
+// 修复点：旧写法 `manorBridge != jsBridge` 在"页面 Bridge 恰好就是主 jsBridge"时直接返回 nil，
+// 拉任务 / 做任务 / 领奖三个 RPC 会全部静默失败，日志里看不出任何异常。
+// 这里改为：只要有 Bridge、能发消息、且当前页面确实是庄园/抽抽乐页面，就认为可用。
+- (PSDJsBridge *)activeManorBridgeForRPC {
+    PSDJsBridge *bridge = self.manorBridge;
+    if (!bridge) return nil;
+    if (![bridge respondsToSelector:@selector(_doFlushMessageQueue:url:)]) return nil;
+    // 只有在"明确知道当前在别的页面"时才拒绝发送；地址为空时沿用默认庄园地址，保持旧行为
+    if (self.manorH5Url.length && !isManorLikePageURL(self.manorH5Url)) return nil;
+    return bridge;
+}
+
+// Bridge 不可用时给出可读原因（60 秒节流，避免刷屏）
+- (void)logManorBridgeNotReady {
+    static NSTimeInterval lastWarn = 0;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if (now - lastWarn < 60) return;
+    lastWarn = now;
+    NSString *page = self.manorH5Url.length ? self.manorH5Url : @"(空)";
+    [self recordStage:[NSString stringWithFormat:@"蚂蚁庄园：Bridge 未就绪或已离开庄园/抽抽乐页面，本轮不发 RPC（当前页面：%@）", page]];
+}
+
 - (void)queryManorFarmTasks {
     if (!isWithinTaskActiveHours()) return;
-    if (!self.enableAutoManor) return;
-    PSDJsBridge *bridge = (self.manorBridge && self.manorBridge != self.jsBridge) ? self.manorBridge : nil;
-    if (!bridge) return;
+    if (![self manorTaskPipelineEnabled]) return;
+    PSDJsBridge *bridge = [self activeManorBridgeForRPC];
+    if (!bridge) { [self logManorBridgeNotReady]; return; }
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
     NSString *timeStamp = [NSString stringWithFormat:@"%ld", (long)(now * 1000)];
     NSString *randNum = [AntForestManager getNumberRandom:15];
@@ -5821,9 +5895,9 @@ static NSInteger extractTaskBrowseSeconds(NSDictionary *baseInfo, NSDictionary *
 }
 
 - (void)doManorFarmTaskWithBizKey:(NSString *)bizKey {
-    if (!self.enableAutoManor || !bizKey.length) return;
-    PSDJsBridge *bridge = (self.manorBridge && self.manorBridge != self.jsBridge) ? self.manorBridge : nil;
-    if (!bridge) return;
+    if (![self manorTaskPipelineEnabled] || !bizKey.length) return;
+    PSDJsBridge *bridge = [self activeManorBridgeForRPC];
+    if (!bridge) { [self logManorBridgeNotReady]; return; }
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
     NSString *timeStamp = [NSString stringWithFormat:@"%ld", (long)(now * 1000)];
     NSString *randNum = [AntForestManager getNumberRandom:15];
@@ -5833,16 +5907,16 @@ static NSInteger extractTaskBrowseSeconds(NSDictionary *baseInfo, NSDictionary *
 }
 
 - (void)receiveManorFarmTaskAwardWithTaskId:(NSString *)taskId title:(NSString *)title {
-    if (!self.enableAutoManor || !taskId.length) return;
-    PSDJsBridge *bridge = (self.manorBridge && self.manorBridge != self.jsBridge) ? self.manorBridge : nil;
-    if (!bridge) return;
+    if (![self manorTaskPipelineEnabled] || !taskId.length) return;
+    PSDJsBridge *bridge = [self activeManorBridgeForRPC];
+    if (!bridge) { [self logManorBridgeNotReady]; return; }
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
     NSString *timeStamp = [NSString stringWithFormat:@"%ld", (long)(now * 1000)];
     NSString *randNum = [AntForestManager getNumberRandom:15];
     NSString *url = self.manorH5Url ?: @"https://66666674.h5app.alipay.com/www/index.html";
     NSString *claimArg = [NSString stringWithFormat:@"[{\"handlerName\":\"rpc\",\"data\":{\"operationType\":\"com.alipay.antfarm.receiveFarmTaskAward\",\"showError\":false,\"showLoading\":false,\"requestData\":[{\"requestType\":\"NORMAL\",\"sceneCode\":\"ANTFARM\",\"source\":\"H5\",\"taskId\":\"%@\",\"version\":\"1.8.2302070202.46\"}],\"getResponse\":true},\"callbackId\":\"rpc_%@.%@\"}]", taskId, timeStamp, randNum];
     [bridge _doFlushMessageQueue:claimArg url:url];
-    [self recordStage:[NSString stringWithFormat:@"蚂蚁庄园：已提交领取“%@”（饲料奖励）...", title ?: taskId]];
+    [self recordStage:[NSString stringWithFormat:@"蚂蚁庄园：已提交领取“%@”（任务奖励）...", title ?: taskId]];
 }
 
 // 抽抽乐/抽奖机会类任务识别：这类任务的奖励是"抽奖机会"而非饲料，
@@ -5867,9 +5941,37 @@ static BOOL isManorChanceTask(NSString *bizKey, NSString *title, NSDictionary *t
     return NO;
 }
 
+// 机会任务的"请求冷却"，替代原先"写进当日缓存就整天不再重试"的死锁式去重。
+// 旧逻辑在发出 RPC 之前就把任务写进 gDailyCompletedTasks，
+// 一旦那次请求因为 Bridge 未就绪、或服务端判定任务未真正完成而失败，
+// 这个任务当天就再也不会被尝试，表现出来就是"日志里有任务、但一个机会都没攒到"。
+static NSMutableDictionary<NSString *, NSNumber *> *gManorChanceCooldown = nil;
+static NSMutableDictionary<NSString *, NSNumber *> *gManorChanceAttempts = nil;
+static NSString *gManorChanceCooldownDate = nil;
+
+static BOOL manorChanceCanFire(NSString *key, NSInteger maxAttempts) {
+    if (!key.length) return NO;
+    if (!gManorChanceCooldown) gManorChanceCooldown = [NSMutableDictionary dictionary];
+    if (!gManorChanceAttempts) gManorChanceAttempts = [NSMutableDictionary dictionary];
+    NSString *today = getCurrentDateString();
+    if (![gManorChanceCooldownDate isEqualToString:today]) {
+        [gManorChanceCooldown removeAllObjects];
+        [gManorChanceAttempts removeAllObjects];
+        gManorChanceCooldownDate = [today copy];
+    }
+    NSInteger tries = [gManorChanceAttempts[key] integerValue];
+    if (tries >= maxAttempts) return NO;
+    NSNumber *last = gManorChanceCooldown[key];
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if (last && now - last.doubleValue < 300) return NO;   // 同一任务 5 分钟内不重复提交
+    gManorChanceCooldown[key] = @(now);
+    gManorChanceAttempts[key] = @(tries + 1);
+    return YES;
+}
+
 - (void)handleManorTaskList:(NSArray *)taskList {
     if (!isWithinTaskActiveHours()) return;
-    if (!self.enableAutoManor || !taskList.count) return;
+    if (![self manorTaskPipelineEnabled] || !taskList.count) return;
     
     static NSTimeInterval lastProcessTime = 0;
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
@@ -5878,7 +5980,18 @@ static BOOL isManorChanceTask(NSString *bizKey, NSString *title, NSDictionary *t
     
     initDailyTaskCache();
     
+    // 抽抽乐任务清单概览（20 秒节流），方便真机确认"是否真的拉到了任务"
+    if (self.chouchouPageActive) {
+        static NSTimeInterval lastCCSummary = 0;
+        NSTimeInterval ccNow = [[NSDate date] timeIntervalSince1970];
+        if (ccNow - lastCCSummary > 20) {
+            lastCCSummary = ccNow;
+            [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：本轮拉到 %lu 个任务，开始自动做任务 / 领取抽奖机会", (unsigned long)taskList.count]];
+        }
+    }
+    
     NSInteger taskDelayIndex = 0;
+    NSInteger chanceFiredCount = 0;
     NSInteger currentStock = self.lastManorFoodStock;
     NSInteger limit = self.lastManorFoodStockLimit > 0 ? self.lastManorFoodStockLimit : 1800;
     
@@ -5890,12 +6003,15 @@ static BOOL isManorChanceTask(NSString *bizKey, NSString *title, NSDictionary *t
         NSString *title = task[@"title"] ?: (bizKey.length ? bizKey : taskId);
         NSString *mode = task[@"taskMode"] ?: @"";
         NSInteger award = [task[@"awardCount"] integerValue] ?: ([task[@"canReceiveAwardCount"] integerValue] ?: 90);
-        BOOL isChanceTask = isManorChanceTask(bizKey, title, task);
-        
-        // 抽抽乐探针：把机会类任务的原始字段写进常规日志（recordProbeLog 在编译期被关闭，日志面板看不到）
-        if (isChanceTask) {
-            [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐·识别到机会任务: bizKey=%@ taskId=%@ status=%@ mode=%@ award=%ld", bizKey, taskId, status, mode, (long)award]];
-        }
+        // 当前是否在抽抽乐活动页：该页所有任务奖励都是"抽奖机会/金豆"，
+        // 与庄园饲料背包毫无关系，必须整页按机会任务处理。
+        BOOL onChouchouPage = self.chouchouPageActive;
+        BOOL isChanceTask = onChouchouPage ? YES : isManorChanceTask(bizKey, title, task);
+        // 奖励语义判断：机会一般是 1~3 次，饲料是几十上百克。
+        // 只有"机会型奖励"才跳过饲料背包溢出保护；bizKey 带 chouchou 但 award 是 90g 的，
+        // 实际仍可能是饲料奖励，必须继续受背包上限约束，否则会白白溢出浪费。
+        // 抽抽乐页例外：整页没有饲料背包，一律按机会奖励处理。
+        BOOL treatAsChanceReward = onChouchouPage || (isChanceTask && award > 0 && award <= 10);
         
         if ([status isEqualToString:@"RECEIVED"]) {
             if (isChanceTask) {
@@ -5912,7 +6028,7 @@ static BOOL isManorChanceTask(NSString *bizKey, NSString *title, NSDictionary *t
             if (taskId.length) {
                 // 饲料溢出保护只对"饲料奖励"生效；抽抽乐/抽奖机会类任务奖励是机会，
                 // 与饲料背包容量无关，必须跳过该保护，否则机会永远领不到。
-                if (!isChanceTask && ((currentStock >= limit && limit > 0) || (limit > 0 && currentStock + award > limit))) {
+                if (!treatAsChanceReward && ((currentStock >= limit && limit > 0) || (limit > 0 && currentStock + award > limit))) {
                     static NSTimeInterval lastFullLogTime = 0;
                     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
                     if (now - lastFullLogTime > 60) {
@@ -5922,11 +6038,19 @@ static BOOL isManorChanceTask(NSString *bizKey, NSString *title, NSDictionary *t
                     continue;
                 }
                 NSString *claimKey = [NSString stringWithFormat:@"ANTFARM_CLAIM_TASK:%@", taskId];
-                if (![gDailyCompletedTasks containsObject:claimKey]) {
+                BOOL shouldClaim = NO;
+                if (isChanceTask) {
+                    // 机会任务改用冷却式重试：即使这次请求失败，5 分钟后还会再试，不会被"当日已处理"永久挡住
+                    shouldClaim = manorChanceCanFire([@"CLAIM:" stringByAppendingString:taskId], 8);
+                } else if (![gDailyCompletedTasks containsObject:claimKey]) {
                     [gDailyCompletedTasks addObject:claimKey];
                     saveDailyTaskCache();
-                    if (isChanceTask) {
-                        // 机会奖励不计入饲料虚拟存量
+                    shouldClaim = YES;
+                }
+                if (shouldClaim) {
+                    if (treatAsChanceReward) {
+                        // 机会奖励不计入饲料虚拟存量，也不做饲料溢出判断
+                        chanceFiredCount++;
                         [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：任务“%@”已完成，正在领取抽奖机会...", title]];
                     } else {
                         // 立即预累加虚拟存量，防止同批次后续任务并发领取造成溢出浪费
@@ -5955,36 +6079,55 @@ static BOOL isManorChanceTask(NSString *bizKey, NSString *title, NSDictionary *t
             // 过滤捐款、支付、理财等需真实出资的任务，严禁自动化盲目调用
             NSString *desc = task[@"desc"] ?: task[@"taskDesc"] ?: @"";
             NSString *cat = task[@"categorizationSecondLevel"] ?: @"";
-            if ([cat isEqualToString:@"Public_Welfare_Behavior"] ||
+            // 抽抽乐任务常常没有 categorizationSecondLevel，只能靠标题/描述关键词兜底识别。
+            NSString *nameText = [NSString stringWithFormat:@"%@ %@", title ?: @"", desc];
+            NSString *lowerCat = [cat lowercaseString];
+            BOOL catIsWelfare = [cat isEqualToString:@"Public_Welfare_Behavior"] || [lowerCat containsString:@"welfare"] || [lowerCat containsString:@"donat"];
+            BOOL catIsGame = [cat isEqualToString:@"Game"] || [cat isEqualToString:@"Game_Charge"] || [lowerCat hasPrefix:@"game"];
+            BOOL nameIsWelfare = [nameText containsString:@"捐"] || [nameText containsString:@"公益"] ||
+                                 [nameText containsString:@"爱心"] || [nameText containsString:@"慈善"] ||
+                                 [nameText containsString:@"付款"] || [nameText containsString:@"支付"] ||
+                                 [nameText containsString:@"实付"] || [nameText containsString:@"充值"] ||
+                                 [nameText containsString:@"购买"] || [nameText containsString:@"开通"];
+            BOOL nameIsGame = [nameText containsString:@"游戏"] || [nameText containsString:@"玩一局"] ||
+                              [nameText containsString:@"试玩"] || [nameText containsString:@"下载游戏"];
+            if (catIsWelfare || nameIsWelfare ||
                 [bizKey containsString:@"DONATE"] || [bizKey containsString:@"DONATION"] ||
                 [bizKey containsString:@"PAY"] || [bizKey containsString:@"PURCHASE"] ||
                 [bizKey containsString:@"ZhangDanTZ"] || [title containsString:@"信用卡"] ||
-                [bizKey isEqualToString:@"JINGTAN_FEED_FISH"] ||
-                [desc containsString:@"捐"] || [desc containsString:@"付款"] || [desc containsString:@"支付"] || [desc containsString:@"实付"]) {
+                [bizKey isEqualToString:@"JINGTAN_FEED_FISH"]) {
                 if (isChanceTask) {
-                    [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：任务“%@”涉及付款/公益等敏感操作，按安全策略跳过", title]];
+                    [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：任务“%@”涉及捐赠/付款等敏感操作，已按安全策略跳过", title]];
                 }
                 continue;
             }
             
-            // 过滤纯游戏玩局类任务 (Game / Game_Charge)
-            if ([cat isEqualToString:@"Game"] || [cat isEqualToString:@"Game_Charge"]) {
+            // 过滤纯游戏玩局类任务 (Game / Game_Charge)，抽抽乐里的游戏任务同样跳过
+            if (catIsGame || nameIsGame) {
                 if (isChanceTask) {
-                    [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：任务“%@”为游戏类，按安全策略跳过", title]];
+                    [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：任务“%@”为游戏类，已按安全策略跳过", title]];
                 }
                 continue;
             }
             
             // 针对 VIEW 或 TRIGGER 模式的浏览、逛一逛、功能开启类常规任务进行自动触发。
-            // 抽抽乐机会任务：即使模式字段为空或非标准值，只要通过上面的安全过滤，也尝试完成。
-            BOOL shouldDoTask = [mode isEqualToString:@"VIEW"] || [mode isEqualToString:@"TRIGGER"] ||
-                                (isChanceTask && mode.length == 0);
+            // 抽抽乐机会任务：模式字段为 TRIGGER/VIEW/空/其他值时都尝试完成，
+            // 因为上面已经过滤掉了付款、公益、游戏这类真正危险的任务。
+            BOOL shouldDoTask = [mode isEqualToString:@"VIEW"] || [mode isEqualToString:@"TRIGGER"] || isChanceTask;
             if (shouldDoTask && bizKey.length) {
                 NSString *taskKey = [NSString stringWithFormat:@"ANTFARM_FOOD_TASK:%@", bizKey];
-                if (![gDailyCompletedTasks containsObject:taskKey]) {
+                BOOL shouldFire = NO;
+                if (isChanceTask) {
+                    // 机会任务冷却式重试，最多尝试 6 次，避免一次失败就整天放弃
+                    shouldFire = manorChanceCanFire([@"DO:" stringByAppendingString:bizKey], 6);
+                } else if (![gDailyCompletedTasks containsObject:taskKey]) {
                     [gDailyCompletedTasks addObject:taskKey];
                     saveDailyTaskCache();
+                    shouldFire = YES;
+                }
+                if (shouldFire) {
                     if (isChanceTask) {
+                        chanceFiredCount++;
                         [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：正在完成任务“%@”以累积抽奖机会...", title]];
                     } else {
                         [self recordStage:[NSString stringWithFormat:@"蚂蚁庄园：正在完成浏览任务“%@”...", title]];
@@ -5993,13 +6136,18 @@ static BOOL isManorChanceTask(NSString *bizKey, NSString *title, NSDictionary *t
                         [self doManorFarmTaskWithBizKey:bizKey];
                     });
                     taskDelayIndex++;
-                } else if (isChanceTask) {
-                    [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：任务“%@”今日已处理过，跳过重复执行", title]];
                 }
-            } else if (isChanceTask) {
-                [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：任务“%@”模式“%@”不可自动触发，跳过", title, mode]];
             }
         }
+    }
+    
+    if (chanceFiredCount > 0) {
+        [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：本轮已派发 %ld 个机会任务请求（做任务/领机会），5 分钟内不重复提交", (long)chanceFiredCount]];
+        // 机会任务提交后服务端状态是异步翻转的，2.5 秒那一次可能还没变成 FINISHED，
+        // 这里再补一次较晚的拉取，确保做完的任务能及时被领掉。
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(9 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self queryManorFarmTasks];
+        });
     }
     
     // 如果有触发的任务，延时后重新查询任务列表，以便自动检测到 FINISHED 并领取饲料入包
@@ -6385,11 +6533,31 @@ static BOOL isManorChanceTask(NSString *bizKey, NSString *title, NSDictionary *t
 }
 
 - (void)handleManorResponse:(NSDictionary *)dict {
-    if (!self.enableAutoManor) return;
+    if (![self manorTaskPipelineEnabled]) return;
     if (![dict isKindOfClass:NSDictionary.class]) return;
     
     @try {
         NSDictionary *resData = [dict[@"resData"] isKindOfClass:NSDictionary.class] ? dict[@"resData"] : dict;
+        
+        // 抽抽乐页只关心"任务列表"：小鸡喂食 / 连续签到 / 领饲料 / 气泡 等庄园逻辑在活动页毫无意义，
+        // 而且会把 feedAnimal 之类的 RPC 发到抽抽乐页上造成无效请求，这里直接短路，只驱动任务调度。
+        if (self.chouchouPageActive) {
+            NSArray *ccTaskList = [resData[@"farmTaskList"] isKindOfClass:NSArray.class] ? resData[@"farmTaskList"]
+                                 : ([dict[@"farmTaskList"] isKindOfClass:NSArray.class] ? dict[@"farmTaskList"]
+                                 : ([resData[@"taskList"] isKindOfClass:NSArray.class] ? resData[@"taskList"] : nil));
+            if (ccTaskList.count > 0) {
+                [self handleManorTaskList:ccTaskList];
+            } else {
+                // 回包里没有任务列表时打印顶层字段名（30 秒节流），方便真机定位抽抽乐的真实字段名
+                static NSTimeInterval lastShapeLog = 0;
+                NSTimeInterval nowTs = [[NSDate date] timeIntervalSince1970];
+                if (nowTs - lastShapeLog > 30) {
+                    lastShapeLog = nowTs;
+                    [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：收到回包但暂无任务列表，字段=%@", [resData.allKeys componentsJoinedByString:@","]]];
+                }
+            }
+            return;
+        }
         
         // A. 小鸡与饭盆状态检测 (subFarmVO / ownAnimal)
         NSDictionary *subFarm = [resData[@"subFarmVO"] isKindOfClass:NSDictionary.class] ? resData[@"subFarmVO"] : ([dict[@"subFarmVO"] isKindOfClass:NSDictionary.class] ? dict[@"subFarmVO"] : nil);
@@ -6562,7 +6730,19 @@ static BOOL isManorChanceTask(NSString *bizKey, NSString *title, NSDictionary *t
                 [self recordStage:[NSString stringWithFormat:@"蚂蚁庄园：成功领取饲料 +%ldg（背包存量 %ldg）", (long)addFood, (long)(curFood > 0 ? curFood : self.lastManorFoodStock)]];
             } else if ([resData[@"memo"] isEqualToString:@"SUCCESS"] || [dict[@"memo"] isEqualToString:@"SUCCESS"]) {
                 if (curFood > 0) self.lastManorFoodStock = curFood;
-                [self recordStage:@"蚂蚁庄园：成功领取饲料奖励"];
+                [self recordStage:@"蚂蚁庄园：任务奖励领取成功（服务端已受理）"];
+            }
+        }
+        
+        // E2. 做任务回包处理 (doFarmTask)：服务端未采纳时记录原因。
+        // 抽抽乐里不少任务（去淘宝逛、去看视频等）必须真实浏览才会被判定完成，
+        // 这里把服务端的拒绝原因写进日志，避免"看起来发了请求但机会没涨"却查不到线索。
+        if ([opType containsString:@"doFarmTask"]) {
+            NSString *memo = [NSString stringWithFormat:@"%@", (resData[@"memo"] ?: dict[@"memo"] ?: @"")];
+            NSString *code = [NSString stringWithFormat:@"%@", (resData[@"resultCode"] ?: dict[@"resultCode"] ?: @"")];
+            BOOL accepted = [memo isEqualToString:@"SUCCESS"] || [code isEqualToString:@"100"];
+            if (!accepted) {
+                [self recordStage:[NSString stringWithFormat:@"蚂蚁庄园：做任务未被服务端采纳（memo=%@ code=%@），该类任务可能需要真人浏览，5 分钟后自动重试", memo, code]];
             }
         }
         
@@ -7935,7 +8115,7 @@ static BOOL oceanPlanLoggedThisRound = NO;
                 if (self.enableAutoFarmTasks && !isForestOp && (isFarmOpOrBridge || hasFarmExplicitData)) {
                     [self handleFarmResponse:dict ?: resData];
                 }
-            } else if (self.enableAutoManor) {
+            } else if ([self manorTaskPipelineEnabled]) {
                 [self handleManorResponse:dict ?: resData];
             }
             

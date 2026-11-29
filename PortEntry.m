@@ -1618,13 +1618,16 @@ static void installEarnEnergyCollector(id controller) {
     UIButton *farmTasks = [self settingsButtonWithTitle:@"芭芭农场（做任务集肥料）" detail:@"手动进入芭芭农场后自动做部分浏览任务、游戏、连续签到和肥料领取。" icon:@"leaf.circle.fill" action:nil];
     UISwitch *farmTasksSwitch = [[UISwitch alloc] init]; farmTasksSwitch.on = AntForestManager.sharedInstance.enableAutoFarmTasks; farmTasksSwitch.translatesAutoresizingMaskIntoConstraints = NO; [farmTasksSwitch addTarget:self action:@selector(toggleAutoFarmTasks:) forControlEvents:UIControlEventValueChanged]; [farmTasks addSubview:farmTasksSwitch];
     
-    UIButton *manorTasks = [self settingsButtonWithTitle:@"蚂蚁庄园（含抽抽乐 v3.3.1）" detail:@"进入庄园自动做任务/喂养/收饲料；进入抽抽乐自动做任务攒抽奖机会（不自动抽奖）" icon:@"oval.portrait.fill" action:nil];
+    UIButton *manorTasks = [self settingsButtonWithTitle:@"蚂蚁庄园（自动日常）" detail:@"进入庄园自动签到、答题、做任务、喂小鸡与收饲料" icon:@"oval.portrait.fill" action:nil];
     UISwitch *manorTasksSwitch = [[UISwitch alloc] init]; manorTasksSwitch.on = AntForestManager.sharedInstance.enableAutoManor; manorTasksSwitch.translatesAutoresizingMaskIntoConstraints = NO; [manorTasksSwitch addTarget:self action:@selector(toggleAutoManor:) forControlEvents:UIControlEventValueChanged]; [manorTasks addSubview:manorTasksSwitch];
+    
+    UIButton *chouchouTasks = [self settingsButtonWithTitle:@"庄园抽抽乐" detail:@"进入抽抽乐自动做任务、自动领取抽奖机会；游戏与捐赠类任务自动跳过（不会自动消耗机会）" icon:@"sparkles" action:nil];
+    UISwitch *chouchouTasksSwitch = [[UISwitch alloc] init]; chouchouTasksSwitch.on = AntForestManager.sharedInstance.enableAutoChouchou; chouchouTasksSwitch.translatesAutoresizingMaskIntoConstraints = NO; [chouchouTasksSwitch addTarget:self action:@selector(toggleAutoChouchou:) forControlEvents:UIControlEventValueChanged]; [chouchouTasks addSubview:chouchouTasksSwitch];
     
     UIButton *patrolNew = [self settingsButtonWithTitle:@"新版保护地（大富翁）" detail:@"手动进入保护地后自动完成更多巡护步数任务" icon:@"dice.fill" action:nil];
     UISwitch *patrolNewSwitch = [[UISwitch alloc] init]; patrolNewSwitch.on = AntForestManager.sharedInstance.enableAutoPatrolNew; patrolNewSwitch.translatesAutoresizingMaskIntoConstraints = NO; [patrolNewSwitch addTarget:self action:@selector(toggleAutoPatrolNew:) forControlEvents:UIControlEventValueChanged]; [patrolNew addSubview:patrolNewSwitch];
     
-    [contentView addSubview:schedule]; [contentView addSubview:step]; [contentView addSubview:water]; [contentView addSubview:revive]; [contentView addSubview:earn]; [contentView addSubview:ocean]; [contentView addSubview:oceanTasks]; [contentView addSubview:reward]; [contentView addSubview:aiFish]; [contentView addSubview:farmTasks]; [contentView addSubview:manorTasks]; [contentView addSubview:patrolNew];
+    [contentView addSubview:schedule]; [contentView addSubview:step]; [contentView addSubview:water]; [contentView addSubview:revive]; [contentView addSubview:earn]; [contentView addSubview:ocean]; [contentView addSubview:oceanTasks]; [contentView addSubview:reward]; [contentView addSubview:aiFish]; [contentView addSubview:farmTasks]; [contentView addSubview:manorTasks]; [contentView addSubview:chouchouTasks]; [contentView addSubview:patrolNew];
     [NSLayoutConstraint activateConstraints:@[
         [contentView.topAnchor constraintEqualToAnchor:scrollView.contentLayoutGuide.topAnchor],
         [contentView.leadingAnchor constraintEqualToAnchor:scrollView.contentLayoutGuide.leadingAnchor],
@@ -1650,7 +1653,8 @@ static void installEarnEnergyCollector(id controller) {
         [aiFish.topAnchor constraintEqualToAnchor:reward.bottomAnchor constant:12], [aiFish.leadingAnchor constraintEqualToAnchor:schedule.leadingAnchor], [aiFish.trailingAnchor constraintEqualToAnchor:schedule.trailingAnchor], [aiFish.heightAnchor constraintEqualToConstant:70],
         [farmTasks.topAnchor constraintEqualToAnchor:aiFish.bottomAnchor constant:12], [farmTasks.leadingAnchor constraintEqualToAnchor:schedule.leadingAnchor], [farmTasks.trailingAnchor constraintEqualToAnchor:schedule.trailingAnchor], [farmTasks.heightAnchor constraintEqualToConstant:70],
         [manorTasks.topAnchor constraintEqualToAnchor:farmTasks.bottomAnchor constant:12], [manorTasks.leadingAnchor constraintEqualToAnchor:schedule.leadingAnchor], [manorTasks.trailingAnchor constraintEqualToAnchor:schedule.trailingAnchor], [manorTasks.heightAnchor constraintEqualToConstant:70],
-        [patrolNew.topAnchor constraintEqualToAnchor:manorTasks.bottomAnchor constant:12], [patrolNew.leadingAnchor constraintEqualToAnchor:schedule.leadingAnchor], [patrolNew.trailingAnchor constraintEqualToAnchor:schedule.trailingAnchor], [patrolNew.heightAnchor constraintEqualToConstant:70],
+        [chouchouTasks.topAnchor constraintEqualToAnchor:manorTasks.bottomAnchor constant:12], [chouchouTasks.leadingAnchor constraintEqualToAnchor:schedule.leadingAnchor], [chouchouTasks.trailingAnchor constraintEqualToAnchor:schedule.trailingAnchor], [chouchouTasks.heightAnchor constraintEqualToConstant:70],
+        [patrolNew.topAnchor constraintEqualToAnchor:chouchouTasks.bottomAnchor constant:12], [patrolNew.leadingAnchor constraintEqualToAnchor:schedule.leadingAnchor], [patrolNew.trailingAnchor constraintEqualToAnchor:schedule.trailingAnchor], [patrolNew.heightAnchor constraintEqualToConstant:70],
         [patrolNew.bottomAnchor constraintEqualToAnchor:contentView.bottomAnchor constant:-24],
         
         [reviveSwitch.trailingAnchor constraintEqualToAnchor:revive.trailingAnchor constant:-18], [reviveSwitch.centerYAnchor constraintEqualToAnchor:revive.centerYAnchor],
@@ -1661,6 +1665,7 @@ static void installEarnEnergyCollector(id controller) {
         [aiFishSwitch.trailingAnchor constraintEqualToAnchor:aiFish.trailingAnchor constant:-18], [aiFishSwitch.centerYAnchor constraintEqualToAnchor:aiFish.centerYAnchor],
         [farmTasksSwitch.trailingAnchor constraintEqualToAnchor:farmTasks.trailingAnchor constant:-18], [farmTasksSwitch.centerYAnchor constraintEqualToAnchor:farmTasks.centerYAnchor],
         [manorTasksSwitch.trailingAnchor constraintEqualToAnchor:manorTasks.trailingAnchor constant:-18], [manorTasksSwitch.centerYAnchor constraintEqualToAnchor:manorTasks.centerYAnchor],
+        [chouchouTasksSwitch.trailingAnchor constraintEqualToAnchor:chouchouTasks.trailingAnchor constant:-18], [chouchouTasksSwitch.centerYAnchor constraintEqualToAnchor:chouchouTasks.centerYAnchor],
         [patrolNewSwitch.trailingAnchor constraintEqualToAnchor:patrolNew.trailingAnchor constant:-18], [patrolNewSwitch.centerYAnchor constraintEqualToAnchor:patrolNew.centerYAnchor],
     ]];
 }
@@ -1774,6 +1779,7 @@ static void installEarnEnergyCollector(id controller) {
 - (void)toggleAutoAIFish:(UISwitch *)sender { AntForestManager.sharedInstance.enableAutoAIFish = sender.on; [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"enableAutoAIFish"]; [AntForestManager.sharedInstance recordStage:[NSString stringWithFormat:@"AI摸鱼 · 功能已%@", sender.on ? @"开启" : @"关闭"]]; }
 - (void)toggleAutoFarmTasks:(UISwitch *)sender { AntForestManager.sharedInstance.enableAutoFarmTasks = sender.on; [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"enableAutoFarmTasks"]; [AntForestManager.sharedInstance recordStage:[NSString stringWithFormat:@"芭芭农场 · 做任务集肥料已%@", sender.on ? @"开启" : @"关闭"]]; }
 - (void)toggleAutoManor:(UISwitch *)sender { AntForestManager.sharedInstance.enableAutoManor = sender.on; [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"enableAutoManor"]; [AntForestManager.sharedInstance recordStage:[NSString stringWithFormat:@"蚂蚁庄园 · 功能已%@", sender.on ? @"开启" : @"关闭"]]; }
+- (void)toggleAutoChouchou:(UISwitch *)sender { AntForestManager.sharedInstance.enableAutoChouchou = sender.on; [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"enableAutoChouchou"]; [AntForestManager.sharedInstance recordStage:[NSString stringWithFormat:@"庄园抽抽乐 · 自动做任务已%@（%@）", sender.on ? @"开启" : @"关闭", sender.on ? @"进页面自动做任务并领机会，游戏/捐赠任务跳过" : @"不再自动做任务"]]; }
 - (void)toggleAutoPatrolNew:(UISwitch *)sender { AntForestManager.sharedInstance.enableAutoPatrolNew = sender.on; [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"enableAutoPatrolNew"]; [AntForestManager.sharedInstance recordStage:[NSString stringWithFormat:@"新版保护地（大富翁） · 功能已%@", sender.on ? @"开启" : @"关闭"]]; }
 - (void)close {
     [NSNotificationCenter.defaultCenter removeObserver:self name:@"AFChanceLedgerDidUpdate" object:nil];
@@ -1958,7 +1964,7 @@ static void installEarnEnergyCollector(id controller) {
 
     [self.view addSubview:grabber];
     UILabel *versionLabel = [[UILabel alloc] init];
-    versionLabel.text = @"当前版本：v3.3.1-chouche（抽抽乐版）";
+    versionLabel.text = @"当前版本：v3.3.3-chouche（抽抽乐自动任务版）";
     versionLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
     versionLabel.textColor = [UIColor systemGray2Color];
     versionLabel.textAlignment = NSTextAlignmentCenter;
@@ -2221,8 +2227,8 @@ static void installEarnEnergyCollector(id controller) {
     }];
     NSArray *records = [logs filteredArrayUsingPredicate:predicate];
     NSString *rewardDesc = manager.enableAutoRewardTasks ? [NSString stringWithFormat:@"开（每日 %@）", manager.rewardTaskStartTime ?: @"07:00"] : @"关";
-    NSString *header = [NSString stringWithFormat:@"AntForestPort-Ocean 收取日志\n导出时间：%@\n配置：自动收取=%@，收取自己=%@，自动能量雨=%@，赚能量（打地鼠玩法）=%@，神奇海洋清理=%@，神奇海洋任务=%@，领奖励与森林寻宝=%@，AI摸鱼=%@，芭芭农场做任务集肥料=%@，蚂蚁庄园=%@，新版保护地（大富翁）=%@，自动复活好友过期能量=%@，后台循环=%@，循环间隔=%ld 秒，定时收取=%@，打开蚂蚁森林自动浇水=%@，定时自动浇水=%@（%ld g，%lu 位好友），步数模拟=%@\n统计：今日=%ld g，累计=%ld g，日志条目=%lu\n\n",
-                      getCurrentDateTimeString(), manager.enableAutoCollect ? @"开" : @"关", manager.enableSelfCollect ? @"开" : @"关", manager.enableAutoRain ? @"开" : @"关", manager.enableAutoEarn ? @"开" : @"关", manager.enableCleanOcean ? @"开" : @"关", manager.enableAutoOceanTasks ? @"开" : @"关", rewardDesc, manager.enableAutoAIFish ? @"开" : @"关", manager.enableAutoFarmTasks ? @"开" : @"关", manager.enableAutoManor ? @"开" : @"关", manager.enableAutoPatrolNew ? @"开" : @"关", manager.enableAutoRevive ? @"开" : @"关", manager.enableBackgroundLoop ? @"开" : @"关", (long)manager.collectInterval, manager.enableScheduledCollect ? @"开" : @"关", manager.enableWaterOnLaunch ? @"开" : @"关", manager.enableAutoWater ? @"开" : @"关", (long)manager.waterGrams, (unsigned long)manager.waterFriendIds.count, AFStepSimulator.shared.enabled ? @"开" : @"关", (long)manager.todayCollectedEnergy, (long)manager.totalCollectedEnergy, (unsigned long)records.count];
+    NSString *header = [NSString stringWithFormat:@"AntForestPort-Ocean 收取日志\n导出时间：%@\n配置：自动收取=%@，收取自己=%@，自动能量雨=%@，赚能量（打地鼠玩法）=%@，神奇海洋清理=%@，神奇海洋任务=%@，领奖励与森林寻宝=%@，AI摸鱼=%@，芭芭农场做任务集肥料=%@，蚂蚁庄园=%@，庄园抽抽乐=%@，新版保护地（大富翁）=%@，自动复活好友过期能量=%@，后台循环=%@，循环间隔=%ld 秒，定时收取=%@，打开蚂蚁森林自动浇水=%@，定时自动浇水=%@（%ld g，%lu 位好友），步数模拟=%@\n统计：今日=%ld g，累计=%ld g，日志条目=%lu\n\n",
+                      getCurrentDateTimeString(), manager.enableAutoCollect ? @"开" : @"关", manager.enableSelfCollect ? @"开" : @"关", manager.enableAutoRain ? @"开" : @"关", manager.enableAutoEarn ? @"开" : @"关", manager.enableCleanOcean ? @"开" : @"关", manager.enableAutoOceanTasks ? @"开" : @"关", rewardDesc, manager.enableAutoAIFish ? @"开" : @"关", manager.enableAutoFarmTasks ? @"开" : @"关", manager.enableAutoManor ? @"开" : @"关", manager.enableAutoChouchou ? @"开" : @"关", manager.enableAutoPatrolNew ? @"开" : @"关", manager.enableAutoRevive ? @"开" : @"关", manager.enableBackgroundLoop ? @"开" : @"关", (long)manager.collectInterval, manager.enableScheduledCollect ? @"开" : @"关", manager.enableWaterOnLaunch ? @"开" : @"关", manager.enableAutoWater ? @"开" : @"关", (long)manager.waterGrams, (unsigned long)manager.waterFriendIds.count, AFStepSimulator.shared.enabled ? @"开" : @"关", (long)manager.todayCollectedEnergy, (long)manager.totalCollectedEnergy, (unsigned long)records.count];
     NSMutableString *fullOutput = [NSMutableString stringWithString:header];
     if (records.count) {
         [fullOutput appendString:[records componentsJoinedByString:@"\n\n"]];
@@ -2526,6 +2532,7 @@ static void initializeManager(void) {
     manager.enableAutoAIFish = [defaults objectForKey:@"enableAutoAIFish"] ? [defaults boolForKey:@"enableAutoAIFish"] : YES;
     manager.enableAutoFarmTasks = [defaults objectForKey:@"enableAutoFarmTasks"] ? [defaults boolForKey:@"enableAutoFarmTasks"] : YES;
     manager.enableAutoManor = [defaults objectForKey:@"enableAutoManor"] ? [defaults boolForKey:@"enableAutoManor"] : YES;
+    manager.enableAutoChouchou = [defaults objectForKey:@"enableAutoChouchou"] ? [defaults boolForKey:@"enableAutoChouchou"] : YES;
     manager.enableAutoPatrol = NO;
     manager.enableAutoPatrolNew = [defaults objectForKey:@"enableAutoPatrolNew"] ? [defaults boolForKey:@"enableAutoPatrolNew"] : YES;
     manager.enableBackgroundLoop = [defaults objectForKey:@"enableBackgroundLoop"] ? [defaults boolForKey:@"enableBackgroundLoop"] : YES;
@@ -2608,7 +2615,7 @@ static void portViewDidAppear(id self, SEL _cmd, BOOL animated) {
     // 🐔 抽抽乐适配探针：开启庄园开关时，把当前 H5 页面真实 URL 写入常规日志，
     // 便于真机确认抽抽乐页面网址（同一网址只记一次，避免刷屏）。
     // 注意：recordProbeLog 在 AntForestManager.m 里被编译开关关闭，必须走 recordStage。
-    if (manager.enableAutoManor && url.absoluteString.length) {
+    if ((manager.enableAutoManor || manager.enableAutoChouchou) && url.absoluteString.length) {
         static NSString *lastProbedPageURL = nil;
         if (![lastProbedPageURL isEqualToString:url.absoluteString]) {
             lastProbedPageURL = [url.absoluteString copy];
@@ -2785,36 +2792,43 @@ static void portViewDidAppear(id self, SEL _cmd, BOOL animated) {
             });
         }
     }
-    if ([AntForestManager isManorURL:url] && manager.enableAutoManor) {
+    if ([AntForestManager isManorURL:url] && (manager.enableAutoManor || manager.enableAutoChouchou)) {
         id bridge = rewardBridgeFromController(self) ?: forestBridgeFromController(self);
         if (bridge && [bridge respondsToSelector:@selector(_doFlushMessageQueue:url:)]) {
-            if (manager.manorBridge != bridge) {
-                manager.manorBridge = bridge;
-                manager.manorH5Url = url.absoluteString;
+            BOOL isFirstBind = (manager.manorBridge != bridge);
+            manager.manorBridge = bridge;
+            // 关键修复：不管 Bridge 对象是否变化，都要把当前页面地址写进去。
+            // 同一 WebView 内从庄园主页跳到抽抽乐不会换 Bridge，旧代码会一直用旧地址发 RPC。
+            [manager markManorPageActive:url.absoluteString];
+            if (isFirstBind) {
                 [manager recordStage:@"蚂蚁庄园：进入庄园，已就绪 Bridge，开始自动体检与任务调度..."];
             }
         }
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(500 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
-            [manager checkAndRunManorAutomations];
-        });
+        // 抽抽乐页只做"任务拉取与执行"，不跑庄园那套签到/答题/喂鸡体检，
+        // 避免把 feedAnimal 之类的 RPC 发到活动页上做无用请求。
+        if (!isChouchouURL(url)) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(500 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                [manager checkAndRunManorAutomations];
+            });
+        }
     }
-    // 蚂蚁庄园·抽抽乐：进入活动页时绑定庄园 Bridge，触发"做任务攒抽奖机会"
-    if (isChouchouURL(url) && manager.enableAutoManor) {
+    // 蚂蚁庄园·抽抽乐：独立开关控制。进入活动页时复用庄园 Bridge 与任务体系，
+    // 自动做任务攒抽奖机会（不自动抽奖），游戏 / 捐赠类任务在任务调度里直接跳过。
+    if (isChouchouURL(url) && manager.enableAutoChouchou) {
         id bridge = rewardBridgeFromController(self) ?: forestBridgeFromController(self);
         if (bridge && [bridge respondsToSelector:@selector(_doFlushMessageQueue:url:)]) {
-            if (manager.manorBridge != bridge) {
-                manager.manorBridge = bridge;
-                manager.manorH5Url = url.absoluteString;
-            }
-            [manager recordStage:@"🐔 抽抽乐：已进入活动页，开始自动做任务攒抽奖机会（不会自动消耗机会）..."];
-            // 用 recordStage 写入常规日志（recordProbeLog 在本文件编译开关下会被直接跳过，日志面板看不到）
-            [manager recordStage:[NSString stringWithFormat:@"🐔 抽抽乐·识别到页面URL: %@", url.absoluteString]];
-            NSArray<NSNumber *> *delays = @[@500, @1500, @3000];
-            for (NSNumber *d in delays) {
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([d integerValue] * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
-                    [manager queryManorFarmTasks];
-                });
-            }
+            manager.manorBridge = bridge;
+            [manager markManorPageActive:url.absoluteString];
+            [manager recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：已进入活动页，开关已开启，开始自动做任务攒抽奖机会（游戏/捐赠任务跳过，不自动抽奖）| %@", url.absoluteString]];
+        } else {
+            [manager recordStage:@"🐔 抽抽乐：未取到 H5 Bridge，稍后重试拉取任务"];
+        }
+        // 抽抽乐页是独立 H5，Bridge 与任务列表都可能晚于页面加载完成，多档延时兜底重拉
+        NSArray<NSNumber *> *delays = @[@500, @1500, @3000, @6000];
+        for (NSNumber *d in delays) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([d integerValue] * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                [manager queryManorFarmTasks];
+            });
         }
     }
     addLogButton(self, revealLeaf);
@@ -3127,7 +3141,7 @@ static id portTransformResponseData(id self, SEL _cmd, id value) {
     BOOL isFarmResp = NO;
 
     if (isForest) {
-        if (manager.manorBridge == self) manager.manorBridge = nil;
+        if (manager.manorBridge == self) { manager.manorBridge = nil; manager.chouchouPageActive = NO; }
         if (manager.farmBridge == self) manager.farmBridge = nil;
         if (manager.oceanBridge == self) manager.oceanBridge = nil;
     } else {
@@ -3175,15 +3189,22 @@ static id portTransformResponseData(id self, SEL _cmd, id value) {
             }
             [manager handleFarmResponse:dict ?: resData];
         }
-        if (isManor && manager.enableAutoManor) {
+        if (isManor && (manager.enableAutoManor || manager.enableAutoChouchou)) {
             // ManorProbe-RPC-REQ: 庄园自动化由 handleManorResponse 与静默 RPC 驱动
             BOOL isFirstBind = (manager.manorBridge != self);
+            manager.manorBridge = self;
+            // 回包本身就证明当前 Bridge 还活着，顺手刷新页面地址，保证后续 RPC 路由正确
+            if (ctrlUrl && [AntForestManager isManorURL:ctrlUrl]) {
+                [manager markManorPageActive:ctrlUrl.absoluteString];
+            }
             if (isFirstBind) {
-                manager.manorBridge = self;
                 [manager recordStage:@"蚂蚁庄园 · 已绑定庄园 H5 Bridge"];
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(500 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
-                    [manager checkAndRunManorAutomations];
-                });
+                // 抽抽乐页不跑庄园签到/答题/喂鸡体检，避免把 feedAnimal 之类的 RPC 发到活动页
+                if (manager.enableAutoManor && !manager.chouchouPageActive) {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(500 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                        [manager checkAndRunManorAutomations];
+                    });
+                }
             }
             [manager handleManorResponse:dict ?: resData];
         }
