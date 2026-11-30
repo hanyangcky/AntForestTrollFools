@@ -1979,7 +1979,7 @@ static void installEarnEnergyCollector(id controller) {
 
     [self.view addSubview:grabber];
     UILabel *versionLabel = [[UILabel alloc] init];
-    versionLabel.text = @"当前版本：v3.3.14-chouche（抽抽乐自动任务版）";
+    versionLabel.text = @"当前版本：v3.3.15-chouche（抽抽乐自动任务版）";
     versionLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
     versionLabel.textColor = [UIColor systemGray2Color];
     versionLabel.textAlignment = NSTextAlignmentCenter;
@@ -3002,6 +3002,10 @@ static BOOL hookRPCProbeMethod(Class cls) {
 
 static NSString *gLastRpcOperationType = nil;
 static void (*originalDoFlushMessageQueue)(id, SEL, id, id);
+// 按类保存原始的 _doFlushMessageQueue:url: 实现。
+// 原来只有一个全局 original，且 installHooks 里写的是 `PSDJsBridge ?: RVKJsBridge` —— 只 hook 了一个类。
+// 抽抽乐页用的 Bridge 很可能就是被跳过的那个，所以它的请求从来没被记录过。
+static NSMutableDictionary<NSString *, NSValue *> *gOriginalFlushIMPs = nil;
 static void portDoFlushMessageQueue(id self, SEL _cmd, id msg, id url) {
     @try {
         NSString *urlStr = [url isKindOfClass:NSString.class] ? url : ([url respondsToSelector:@selector(absoluteString)] ? [url absoluteString] : @"");
@@ -3015,6 +3019,20 @@ static void portDoFlushMessageQueue(id self, SEL _cmd, id msg, id url) {
         if (!msgStr) msgStr = [msg description];
         
         if (msgStr.length) {
+            // 观察模式兜底：抽抽乐页可能用不带 "operationType" 的消息格式（比如自定义事件、或者
+            // msg 是 NSDictionary 导致 description 变成 `operationType = "x";` 这种非 JSON 文本），
+            // 那么下面的正则会匹配失败、整条消息被静默丢弃 —— 表现就是"做任务成功了但日志什么都没有"。
+            // 这里把没见过的原始片段记下来（最多 60 条样本），至少能看清它到底在发什么。
+            if ([AntForestManager sharedInstance].enableObserveOnly && ![msgStr containsString:@"\"operationType\""]) {
+                static NSMutableSet *gRawSamples = nil;
+                if (!gRawSamples) gRawSamples = [NSMutableSet set];
+                NSString *sig = msgStr.length > 100 ? [msgStr substringToIndex:100] : msgStr;
+                if (![gRawSamples containsObject:sig] && gRawSamples.count < 60) {
+                    [gRawSamples addObject:sig];
+                    NSString *preview = msgStr.length > 260 ? [[msgStr substringToIndex:260] stringByAppendingString:@"…"] : msgStr;
+                    [[AntForestManager sharedInstance] recordStage:[NSString stringWithFormat:@"🔍 观测·原始消息#%lu %@", (unsigned long)gRawSamples.count, preview]];
+                }
+            }
             static NSRegularExpression *opRegex = nil;
             static dispatch_once_t onceToken;
             dispatch_once(&onceToken, ^{
@@ -3119,8 +3137,16 @@ static void portDoFlushMessageQueue(id self, SEL _cmd, id msg, id url) {
 #endif
     } @catch (NSException *e) {}
     
-    if (originalDoFlushMessageQueue) {
-        originalDoFlushMessageQueue(self, _cmd, msg, url);
+    IMP orig = NULL;
+    Class cls = object_getClass(self);
+    while (cls && !orig) {
+        NSValue *v = gOriginalFlushIMPs[NSStringFromClass(cls)];
+        if (v) orig = (IMP)[v pointerValue];
+        cls = class_getSuperclass(cls);
+    }
+    if (!orig) orig = (IMP)originalDoFlushMessageQueue;
+    if (orig) {
+        ((void (*)(id, SEL, id, id))orig)(self, _cmd, msg, url);
     }
 }
 
@@ -3437,6 +3463,37 @@ static void portDTViewDidAppear(UIViewController *self, SEL _cmd, BOOL animated)
 }
 
 __attribute__((constructor))
+// 把所有自己实现了 _doFlushMessageQueue:url: 的 Bridge 类都 hook 上。
+// 原来的 `PSDJsBridge ?: RVKJsBridge` 只取了一个，抽抽乐页用的那个很可能就是被漏掉的。
+static void installFlushHooks(void) {
+    if (!gOriginalFlushIMPs) gOriginalFlushIMPs = [NSMutableDictionary dictionary];
+    SEL sel = @selector(_doFlushMessageQueue:url:);
+    int count = objc_getClassList(NULL, 0);
+    if (count <= 0) return;
+    Class *classes = (Class *)malloc(sizeof(Class) * count);
+    if (!classes) return;
+    count = objc_getClassList(classes, count);
+    for (int i = 0; i < count; i++) {
+        Class c = classes[i];
+        NSString *cn = NSStringFromClass(c);
+        if (![cn containsString:@"Bridge"]) continue;   // 只挑 Bridge 类，避免误伤
+        unsigned int mc = 0;
+        Method *ml = class_copyMethodList(c, &mc);
+        Method target = NULL;
+        for (unsigned int j = 0; j < mc; j++) {
+            if (method_getName(ml[j]) == sel) { target = ml[j]; break; }
+        }
+        free(ml);
+        if (!target) continue;                          // 没自己实现（继承来的）就跳过
+        IMP cur = method_getImplementation(target);
+        if (cur == (IMP)portDoFlushMessageQueue) continue;
+        gOriginalFlushIMPs[cn] = [NSValue valueWithPointer:cur];
+        method_setImplementation(target, (IMP)portDoFlushMessageQueue);
+        NSLog(@"[AntForestPort] flush hook installed -> %@", cn);
+    }
+    free(classes);
+}
+
 static void installHooks(void) {
     @autoreleasepool {
         BOOL shouldInstall = NO;
@@ -3464,6 +3521,7 @@ static void installHooks(void) {
             hookMethod(dtController, @selector(viewDidAppear:), (IMP)portDTViewDidAppear, (IMP *)&originalDTViewDidAppear);
         }
         
+        installFlushHooks();   // 先把所有 Bridge 类的发送方法都挂上（覆盖抽抽乐页）
         Class psdClass = NSClassFromString(@"PSDJsBridge");
         Class rvkClass = NSClassFromString(@"RVKJsBridge");
         Class targetBridgeClass = psdClass ?: rvkClass;
