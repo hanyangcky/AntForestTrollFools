@@ -1964,7 +1964,7 @@ static void installEarnEnergyCollector(id controller) {
 
     [self.view addSubview:grabber];
     UILabel *versionLabel = [[UILabel alloc] init];
-    versionLabel.text = @"当前版本：v3.3.9-chouche（抽抽乐自动任务版）";
+    versionLabel.text = @"当前版本：v3.3.10-chouche（抽抽乐自动任务版）";
     versionLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
     versionLabel.textColor = [UIColor systemGray2Color];
     versionLabel.textAlignment = NSTextAlignmentCenter;
@@ -3009,13 +3009,15 @@ static void portDoFlushMessageQueue(id self, SEL _cmd, id msg, id url) {
                     // 🐔 抽抽乐·RPC 抓包：把庄园/抽抽乐任务类请求的真实参数（sceneCode / requestType / bizKey / taskId）记下来。
                     // 目的：搞清楚抽抽乐页自己用的是哪个 sceneCode，以及"领取/去完成"到底调什么接口。
                     // 抽抽乐页的任务接口和庄园主页不是同一套参数，之前一直套用庄园的 ANTFARM 导致服务端拒绝。
-                    // 只抓与"任务/兑换/抽奖"相关的 antfarm 接口，避免喂鸡、签到等高频请求刷屏。
-                    // 目的之一：抓到"确认兑换"弹窗确认后页面真正调用的接口与参数。
+                    // 抓与"任务/兑换/抽奖/金豆"相关的 antfarm 接口，避免喂鸡、签到等高频请求刷屏。
+                    // 目的：确认"支付宝·金豆夺宝"这第二个抽抽乐用的是哪套 sceneCode 与接口。
                     NSString *lowerOp = [extractedOp lowercaseString];
                     if ([lowerOp containsString:@"antfarm"] &&
                         ([lowerOp containsString:@"task"] || [lowerOp containsString:@"exchange"] ||
                          [lowerOp containsString:@"draw"] || [lowerOp containsString:@"villa"] ||
-                         [lowerOp containsString:@"prize"] || [lowerOp containsString:@"chou"])) {
+                         [lowerOp containsString:@"prize"] || [lowerOp containsString:@"chou"] ||
+                         [lowerOp containsString:@"jindou"] || [lowerOp containsString:@"gold"] ||
+                         [lowerOp containsString:@"coin"] || [lowerOp containsString:@"daily"])) {
                         [AntForestManager.sharedInstance captureManorRpcSignature:msgStr operation:extractedOp];
                     }
                 }

@@ -5906,14 +5906,22 @@ static BOOL isChouchouPageURL(NSString *urlString) {
 // label 只允许「领取」「去完成」这类明确动作词，绝不触碰「立即抽奖」。
 - (void)clickChouchouButtonWithLabel:(NSString *)label nearTitle:(NSString *)title delay:(NSTimeInterval)delay {
     if (!self.chouchouPageActive || !label.length || !title.length) return;
+    // 定位策略（修复误点）：先从"标题"出发找到最小的任务卡片，再从卡片里找按钮。
+    // 旧写法是"找所有按钮再向上爬 8 层"，会爬到整个任务列表容器——容器的文字包含所有任务标题，
+    // 于是第一个「去完成」（别的任务的）也被判为匹配而被点开，导致浏览任务在前台被打开。
     NSString *js = [NSString stringWithFormat:
         @"(()=>{try{"
          "var label=\"%@\",title=\"%@\";"
+         "function txt(el){return (el.innerText||el.textContent||'').trim();}"
          "var nodes=Array.from(document.querySelectorAll('button,div,span,a,[role=\"button\"]'));"
-         "var btns=nodes.filter(function(el){var t=(el.innerText||el.textContent||'').trim();return t===label&&el.children.length===0;});"
-         "for(var i=0;i<btns.length;i++){var b=btns[i];var p=b;"
-         "for(var k=0;k<8&&p;k++){var pt=(p.innerText||'');"
-         "if(pt.indexOf(title)>=0){try{b.click();}catch(e){}return 'ok';}"
+         "var titleNodes=nodes.filter(function(el){var t=txt(el);"
+         "return t.indexOf(title)>=0 && t.indexOf(label)<0 && t.length<80;});"
+         "titleNodes.sort(function(a,b){return txt(a).length-txt(b).length;});"
+         "for(var i=0;i<titleNodes.length;i++){var p=titleNodes[i];"
+         "for(var k=0;k<4&&p;k++){"
+         "var cands=Array.from(p.querySelectorAll('button,div,span,a,[role=\"button\"]'));"
+         "for(var j=0;j<cands.length;j++){var c=cands[j];"
+         "if(txt(c)===label&&c.children.length===0){try{c.click();}catch(e){}return 'ok';}}"
          "p=p.parentElement;}}"
          "return 'notfound';}catch(e){return 'err';}})();",
         [self afJsEscape:label], [self afJsEscape:title]];
@@ -6275,6 +6283,13 @@ static BOOL chouchouShouldSample(NSString *key) {
             continue;
         }
         
+        // 反向保护：抽抽乐任务出现在庄园页的任务列表里时，绝不能用庄园的 ANTFARM 场景码去执行
+        // （真机日志里 IP_SHANGYEHUA_TASK / IP_BBNC_GYG26 / SHANGYEHUA_DAILY_DRAW_TIMES 在庄园页全报"任务不存在 307"）。
+        // 这些任务留给抽抽乐页用 ANTFARM_VILLA_TASK 处理。
+        if (!onChouchouPage && isChouchouScopedTask(bizKey, title, task)) {
+            continue;
+        }
+        
         // 抽抽乐页留下来的都是抽抽乐任务，奖励就是抽奖机会/金豆，与饲料背包无关。
         BOOL isChanceTask = onChouchouPage ? YES : isManorChanceTask(bizKey, title, task);
         BOOL treatAsChanceReward = onChouchouPage || (isChanceTask && award > 0 && award <= 10);
@@ -6453,6 +6468,10 @@ static BOOL chouchouShouldSample(NSString *key) {
                         } else {
                             [self recordStage:[NSString stringWithFormat:@"蚂蚁庄园：正在完成浏览任务“%@”...", title]];
                         }
+                        // 庄园的浏览任务同样会被服务端判"任务不存在(307)"，多半也是缺"激活"这一步，
+                        // 这里补一次后台真实访问任务链接（与森林寻宝浏览任务同一套做法）。
+                        NSString *manorJump = [self chouchouJumpUrlFromTask:task];
+                        if (manorJump.length) silentlyPrefetchTaskUrl(manorJump);
                         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(taskDelayIndex * 350 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
                             [self doManorFarmTaskWithBizKey:bizKey];
                         });
@@ -6931,9 +6950,11 @@ static BOOL chouchouShouldSample(NSString *key) {
                     NSString *keyPreview = keys.count > 8 ? [[keys subarrayWithRange:NSMakeRange(0, 8)] componentsJoinedByString:@","] : [keys componentsJoinedByString:@","];
                     BOOL failed = ([success isEqualToString:@"0"] || ![err isEqualToString:@"-"] ||
                                    (![resultCode isEqualToString:@"-"] && ![resultCode isEqualToString:@"0"] && ![resultCode isEqualToString:@"(null)"]));
-                    [self recordStage:[NSString stringWithFormat:@"%@ success=%@ | resultCode=%@ | memo=%@ | error=%@ | 字段=%@",
+                    BOOL notFound = ([resultCode containsString:@"307"] || [memo containsString:@"任务不存在"] || [err containsString:@"未找到该数据"]);
+                    NSString *hint = notFound ? @"　（该任务可能属于另一个抽抽乐：支付宝·金豆夺宝，需要它自己的场景码）" : @"";
+                    [self recordStage:[NSString stringWithFormat:@"%@ success=%@ | resultCode=%@ | memo=%@ | error=%@ | 字段=%@%@",
                                        failed ? @"🐔 抽抽乐：请求可能被拒绝 →" : @"🐔 抽抽乐：回包",
-                                       success, resultCode, memo, err, keyPreview]];
+                                       success, resultCode, memo, err, keyPreview, hint]];
                 }
             }
             return;
