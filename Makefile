@@ -1,14 +1,14 @@
 SDK := $(shell xcrun --sdk iphoneos --show-sdk-path)
 CLANG := $(shell xcrun --sdk iphoneos --find clang)
 LIPO := $(shell xcrun --sdk iphoneos --find lipo)
-VERSION := v3.3.15-chouche
+VERSION := v3.3.16-chouche
 TARGET := build/AntForestPort-$(VERSION).dylib
 IOS14_TARGET := build/AntForestPort-$(VERSION)-iOS14.dylib
 SOURCES := PortEntry.m antforest/AFChanceLedger.m antforest/AntForestManager.m antforest/StepSimulator.m antforest/DebugTool/Tool.m antforest/DebugTool/UIView+Toast.m
 
 .PHONY: all clean test ios14
 
-all: $(TARGET) $(IOS14_TARGET)
+all: $(TARGET)
 
 test:
 	sh tests/check_water_gift_recheck.sh

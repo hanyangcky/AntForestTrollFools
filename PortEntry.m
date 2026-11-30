@@ -1624,7 +1624,7 @@ static void installEarnEnergyCollector(id controller) {
     UIButton *chouchouTasks = [self settingsButtonWithTitle:@"庄园抽抽乐" detail:@"进入抽抽乐自动做抽抽乐任务、领取抽奖机会；庄园饲料任务与游戏/捐赠类任务自动跳过（不自动抽奖）" icon:@"sparkles" action:nil];
     UISwitch *chouchouTasksSwitch = [[UISwitch alloc] init]; chouchouTasksSwitch.on = AntForestManager.sharedInstance.enableAutoChouchou; chouchouTasksSwitch.translatesAutoresizingMaskIntoConstraints = NO; [chouchouTasksSwitch addTarget:self action:@selector(toggleAutoChouchou:) forControlEvents:UIControlEventValueChanged]; [chouchouTasks addSubview:chouchouTasksSwitch];
     
-    UIButton *observeOnly = [self settingsButtonWithTitle:@"观察模式（只记日志）" detail:@"打开后插件完全不操作：不发 RPC、不点按钮、不拉任务，只把页面自己发出的每个任务请求和回包原始记录下来。用于手动做一遍任务、把真实接口抓出来" icon:@"eye" action:nil];
+    UIButton *observeOnly = [self settingsButtonWithTitle:@"观察模式（只记日志）" detail:@"打开后插件完全不操作：不发 RPC、不点按钮、不拉任务，只把页面自己发出的每个任务请求和回包原始记录下来。用于手动做一遍任务、把真实接口抓出来" icon:@"magnifyingglass" action:nil];
     UISwitch *observeOnlySwitch = [[UISwitch alloc] init]; observeOnlySwitch.on = AntForestManager.sharedInstance.enableObserveOnly; observeOnlySwitch.translatesAutoresizingMaskIntoConstraints = NO; [observeOnlySwitch addTarget:self action:@selector(toggleObserveOnly:) forControlEvents:UIControlEventValueChanged]; [observeOnly addSubview:observeOnlySwitch];
 
     UIButton *patrolNew = [self settingsButtonWithTitle:@"新版保护地（大富翁）" detail:@"手动进入保护地后自动完成更多巡护步数任务" icon:@"dice.fill" action:nil];
@@ -1979,7 +1979,7 @@ static void installEarnEnergyCollector(id controller) {
 
     [self.view addSubview:grabber];
     UILabel *versionLabel = [[UILabel alloc] init];
-    versionLabel.text = @"当前版本：v3.3.15-chouche（抽抽乐自动任务版）";
+    versionLabel.text = @"当前版本：v3.3.16-chouche（抽抽乐自动任务版）";
     versionLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
     versionLabel.textColor = [UIColor systemGray2Color];
     versionLabel.textAlignment = NSTextAlignmentCenter;
@@ -3002,10 +3002,6 @@ static BOOL hookRPCProbeMethod(Class cls) {
 
 static NSString *gLastRpcOperationType = nil;
 static void (*originalDoFlushMessageQueue)(id, SEL, id, id);
-// 按类保存原始的 _doFlushMessageQueue:url: 实现。
-// 原来只有一个全局 original，且 installHooks 里写的是 `PSDJsBridge ?: RVKJsBridge` —— 只 hook 了一个类。
-// 抽抽乐页用的 Bridge 很可能就是被跳过的那个，所以它的请求从来没被记录过。
-static NSMutableDictionary<NSString *, NSValue *> *gOriginalFlushIMPs = nil;
 static void portDoFlushMessageQueue(id self, SEL _cmd, id msg, id url) {
     @try {
         NSString *urlStr = [url isKindOfClass:NSString.class] ? url : ([url respondsToSelector:@selector(absoluteString)] ? [url absoluteString] : @"");
@@ -3137,16 +3133,8 @@ static void portDoFlushMessageQueue(id self, SEL _cmd, id msg, id url) {
 #endif
     } @catch (NSException *e) {}
     
-    IMP orig = NULL;
-    Class cls = object_getClass(self);
-    while (cls && !orig) {
-        NSValue *v = gOriginalFlushIMPs[NSStringFromClass(cls)];
-        if (v) orig = (IMP)[v pointerValue];
-        cls = class_getSuperclass(cls);
-    }
-    if (!orig) orig = (IMP)originalDoFlushMessageQueue;
-    if (orig) {
-        ((void (*)(id, SEL, id, id))orig)(self, _cmd, msg, url);
+    if (originalDoFlushMessageQueue) {
+        originalDoFlushMessageQueue(self, _cmd, msg, url);
     }
 }
 
@@ -3463,37 +3451,6 @@ static void portDTViewDidAppear(UIViewController *self, SEL _cmd, BOOL animated)
 }
 
 __attribute__((constructor))
-// 把所有自己实现了 _doFlushMessageQueue:url: 的 Bridge 类都 hook 上。
-// 原来的 `PSDJsBridge ?: RVKJsBridge` 只取了一个，抽抽乐页用的那个很可能就是被漏掉的。
-static void installFlushHooks(void) {
-    if (!gOriginalFlushIMPs) gOriginalFlushIMPs = [NSMutableDictionary dictionary];
-    SEL sel = @selector(_doFlushMessageQueue:url:);
-    int count = objc_getClassList(NULL, 0);
-    if (count <= 0) return;
-    Class *classes = (Class *)malloc(sizeof(Class) * count);
-    if (!classes) return;
-    count = objc_getClassList(classes, count);
-    for (int i = 0; i < count; i++) {
-        Class c = classes[i];
-        NSString *cn = NSStringFromClass(c);
-        if (![cn containsString:@"Bridge"]) continue;   // 只挑 Bridge 类，避免误伤
-        unsigned int mc = 0;
-        Method *ml = class_copyMethodList(c, &mc);
-        Method target = NULL;
-        for (unsigned int j = 0; j < mc; j++) {
-            if (method_getName(ml[j]) == sel) { target = ml[j]; break; }
-        }
-        free(ml);
-        if (!target) continue;                          // 没自己实现（继承来的）就跳过
-        IMP cur = method_getImplementation(target);
-        if (cur == (IMP)portDoFlushMessageQueue) continue;
-        gOriginalFlushIMPs[cn] = [NSValue valueWithPointer:cur];
-        method_setImplementation(target, (IMP)portDoFlushMessageQueue);
-        NSLog(@"[AntForestPort] flush hook installed -> %@", cn);
-    }
-    free(classes);
-}
-
 static void installHooks(void) {
     @autoreleasepool {
         BOOL shouldInstall = NO;
@@ -3521,7 +3478,6 @@ static void installHooks(void) {
             hookMethod(dtController, @selector(viewDidAppear:), (IMP)portDTViewDidAppear, (IMP *)&originalDTViewDidAppear);
         }
         
-        installFlushHooks();   // 先把所有 Bridge 类的发送方法都挂上（覆盖抽抽乐页）
         Class psdClass = NSClassFromString(@"PSDJsBridge");
         Class rvkClass = NSClassFromString(@"RVKJsBridge");
         Class targetBridgeClass = psdClass ?: rvkClass;
