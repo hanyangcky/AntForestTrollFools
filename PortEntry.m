@@ -1964,7 +1964,7 @@ static void installEarnEnergyCollector(id controller) {
 
     [self.view addSubview:grabber];
     UILabel *versionLabel = [[UILabel alloc] init];
-    versionLabel.text = @"当前版本：v3.3.12-chouche（抽抽乐自动任务版）";
+    versionLabel.text = @"当前版本：v3.3.13-chouche（抽抽乐自动任务版）";
     versionLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
     versionLabel.textColor = [UIColor systemGray2Color];
     versionLabel.textAlignment = NSTextAlignmentCenter;
@@ -3019,13 +3019,22 @@ static void portDoFlushMessageQueue(id self, SEL _cmd, id msg, id url) {
                     // 抽抽乐页的任务接口和庄园主页不是同一套参数，之前一直套用庄园的 ANTFARM 导致服务端拒绝。
                     // 抓与"任务/兑换/抽奖/金豆"相关的 antfarm 接口，避免喂鸡、签到等高频请求刷屏。
                     // 目的：确认"支付宝·金豆夺宝"这第二个抽抽乐用的是哪套 sceneCode 与接口。
+                    // 关键修复：不能再要求"operationType 必须含 antfarm"。
+                    // 抽抽乐（villa）的"做任务"接口很可能不在 antfarm 命名空间下
+                    // （例如 com.alipay.antvilla.xxx / antprize.xxx / antchou.xxx），
+                    // 旧过滤把它整个挡在外面 —— 所以抓了这么多轮，日志里只出现过我自己发的 doFarmTask，
+                    // 从来没出现过页面真实调用的接口。这就是"杂货铺/浏览任务做不动"一直查不出的原因。
                     NSString *lowerOp = [extractedOp lowercaseString];
-                    if ([lowerOp containsString:@"antfarm"] &&
-                        ([lowerOp containsString:@"task"] || [lowerOp containsString:@"exchange"] ||
-                         [lowerOp containsString:@"draw"] || [lowerOp containsString:@"villa"] ||
-                         [lowerOp containsString:@"prize"] || [lowerOp containsString:@"chou"] ||
-                         [lowerOp containsString:@"jindou"] || [lowerOp containsString:@"gold"] ||
-                         [lowerOp containsString:@"coin"] || [lowerOp containsString:@"daily"])) {
+                    BOOL looksManorVillaRpc =
+                        [lowerOp containsString:@"farm"] ||
+                        [lowerOp containsString:@"vill"] ||
+                        [lowerOp containsString:@"chou"] ||
+                        [lowerOp containsString:@"jindou"] ||
+                        [lowerOp containsString:@"prize"] ||
+                        [lowerOp containsString:@"lotter"] ||
+                        [lowerOp containsString:@"exchange"] ||
+                        ([lowerOp containsString:@"draw"] && [lowerOp containsString:@"machine"]);
+                    if (looksManorVillaRpc) {
                         [AntForestManager.sharedInstance captureManorRpcSignature:msgStr operation:extractedOp];
                     }
                 }

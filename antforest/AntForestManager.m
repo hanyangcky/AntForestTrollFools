@@ -6106,7 +6106,7 @@ static BOOL sCCDiscoveryRunning = NO;
 - (void)probeChouchouPageInfoWithCompletion:(void (^)(NSArray *tabNames, NSString *currentTab))completion {
     if (!self.chouchouPageActive) { if (completion) completion(nil, nil); return; }
     NSString *js = @"(()=>{try{"
-        "var res={tabs:[],nums:[],dl:[]};"
+        "var res={tabs:[],nums:[],dl:[],top:[]};"
         "var all=document.querySelectorAll('*');"
         "function T(e){return (e.innerText||e.textContent||'').trim();}"
         "function SEL(e){var p=e,i=0;while(p&&i<4){var c=(p.className||'').toString().toLowerCase();"
@@ -6116,6 +6116,8 @@ static BOOL sCCDiscoveryRunning = NO;
         "if(t.length<=14&&r.top<360&&/系列|夺宝|抽抽乐|暖冬|活动|专场/.test(t)){res.tabs.push({t:t,x:Math.round(r.left),y:Math.round(r.top),sel:SEL(el)});}"
         "if(t.length<=24&&/还剩|剩余|次数/.test(t)&&/\\d/.test(t)){res.nums.push({t:t,x:Math.round(r.left),y:Math.round(r.top)});}"
         "if(t.length<=30&&/剩余|倒计时|后结束/.test(t)&&/\\d/.test(t)){res.dl.push(t);}"
+        "if(t.length<=12&&r.top>0&&r.top<230&&res.top.length<14){var key=t+'@'+Math.round(r.left)+','+Math.round(r.top);"
+        "if(res.top.indexOf(key)<0)res.top.push(key);}"
         "}"
         "return JSON.stringify(res);}catch(e){return 'ERR';}})();";
 
@@ -6148,9 +6150,21 @@ static BOOL sCCDiscoveryRunning = NO;
         // 倒计时 → 活动到期时间戳。活动周期性更换，到期后绑定自动失效并重新抓取。
         NSArray *dl = [obj[@"dl"] isKindOfClass:NSArray.class] ? obj[@"dl"] : @[];
         NSString *dlText = dl.count ? [NSString stringWithFormat:@"%@", dl.firstObject] : @"";
-        NSTimeInterval sec = [self afSecondsFromCountdownText:dlText];
-        if (sec > 0) {
-            self.chouchouTabExpireAt = [[NSDate date] timeIntervalSince1970] + sec;
+        NSTimeInterval nowT = [[NSDate date] timeIntervalSince1970];
+        // 优先用抽奖机回包里的 endTime（服务端精确毫秒时间戳），它比页面倒计时准。
+        // 页面倒计时是"整天粒度"：11/30 10:00 显示"1天"，到期是 12/1 24:00 而不是 12/1 10:00。
+        // 所以 N 天的正确换算 = 今天 00:00 + (N+1) 天。
+        if (dlText.length && (self.chouchouTabExpireAt <= 0 || self.chouchouTabExpireAt < nowT)) {
+            NSRegularExpression *dayRe = [NSRegularExpression regularExpressionWithPattern:@"(\\d+)\\s*(天|日)" options:0 error:nil];
+            NSTextCheckingResult *dm = [dayRe firstMatchInString:dlText options:0 range:NSMakeRange(0, dlText.length)];
+            if (dm) {
+                NSInteger days = [[dlText substringWithRange:[dm rangeAtIndex:1]] integerValue];
+                NSDate *startOfToday = [[NSCalendar currentCalendar] startOfDayForDate:[NSDate date]];
+                self.chouchouTabExpireAt = [startOfToday timeIntervalSince1970] + (days + 1) * 86400.0;
+            } else {
+                NSTimeInterval sec2 = [self afSecondsFromCountdownText:dlText];
+                if (sec2 > 0) self.chouchouTabExpireAt = nowT + sec2;
+            }
         }
 
         // 机会数文案（带 x 坐标），用来把"左/右"和具体数字对上，避免再搞错活动归属
@@ -6165,8 +6179,21 @@ static BOOL sCCDiscoveryRunning = NO;
 
         NSMutableArray *parts = [NSMutableArray array];
         if (desc.count) [parts addObject:[NSString stringWithFormat:@"tab=[%@]", [desc componentsJoinedByString:@" / "]]];
-        if (dlText.length) [parts addObject:[NSString stringWithFormat:@"剩余=%@（≈%.1f 小时）", dlText, sec / 3600.0]];
+        if (dlText.length) {
+            NSString *expStr = @"";
+            if (self.chouchouTabExpireAt > 0) {
+                NSDateFormatter *df2 = [[NSDateFormatter alloc] init];
+                df2.dateFormat = @"MM-dd HH:mm";
+                expStr = [NSString stringWithFormat:@"，到期=%@", [df2 stringFromDate:[NSDate dateWithTimeIntervalSince1970:self.chouchouTabExpireAt]]];
+            }
+            [parts addObject:[NSString stringWithFormat:@"剩余=%@%@", dlText, expStr]];
+        }
         if (numDesc.count) [parts addObject:[NSString stringWithFormat:@"机会=[%@]", [numDesc componentsJoinedByString:@"; "]]];
+        NSArray *topArr = [obj[@"top"] isKindOfClass:NSArray.class] ? obj[@"top"] : @[];
+        if (topArr.count) {
+            NSArray *shown = topArr.count > 10 ? [topArr subarrayWithRange:NSMakeRange(0, 10)] : topArr;
+            [parts addObject:[NSString stringWithFormat:@"顶部=[%@]", [shown componentsJoinedByString:@" | "]]];
+        }
         if (parts.count) {
             [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐·页面识别 %@", [parts componentsJoinedByString:@" | "]]];
         }
@@ -6282,6 +6309,23 @@ static BOOL sCCDiscoveryRunning = NO;
 // 之前的 bug：sceneCode 在"执行时"才由 activeChouchouSceneCode 计算，
 // 而任务要等 16 秒才提交；这 16 秒里用户切到庄园页，chouchouPageActive 变 NO，
 // sceneCode 就从 ANTFARM_VILLA_TASK 掉回 ANTFARM，抽抽乐任务被当成庄园任务提交 → 一路 307 任务不存在。
+// 抽抽乐（villa）任务可能是"两段式"：先 apply 注册激活，再 do 提交。
+// 依据：森林寻宝的浏览任务就是 applyTask → 停留 → finishTask；villa 是更晚的体系，大概率同构。
+// 之前只发 doFarmTask，服务端一直不认（任务状态不翻转），缺的可能就是这一步激活。
+// 该请求失败也无害（服务端只会回"未知操作"），日志里能看出来。
+- (void)applyManorFarmTaskWithBizKey:(NSString *)bizKey sceneCode:(NSString *)pinnedSceneCode {
+    if (![self manorTaskPipelineEnabled] || !bizKey.length) return;
+    PSDJsBridge *bridge = [self activeManorBridgeForRPC];
+    if (!bridge) return;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    NSString *timeStamp = [NSString stringWithFormat:@"%ld", (long)(now * 1000)];
+    NSString *randNum = [AntForestManager getNumberRandom:15];
+    NSString *url = self.manorH5Url ?: @"https://66666674.h5app.alipay.com/www/index.html";
+    NSString *sceneCode = pinnedSceneCode.length ? pinnedSceneCode : [self activeChouchouSceneCode];
+    NSString *arg = [NSString stringWithFormat:@"[{\"handlerName\":\"rpc\",\"data\":{\"operationType\":\"com.alipay.antfarm.applyFarmTask\",\"showError\":false,\"showLoading\":false,\"requestData\":[{\"bizKey\":\"%@\",\"requestType\":\"NORMAL\",\"sceneCode\":\"%@\",\"source\":\"H5\",\"version\":\"1.8.2302070202.46\"}],\"getResponse\":true},\"callbackId\":\"rpc_%@.%@\"}]", bizKey, sceneCode, timeStamp, randNum];
+    [bridge _doFlushMessageQueue:arg url:url];
+}
+
 - (void)doManorFarmTaskWithBizKey:(NSString *)bizKey sceneCode:(NSString *)pinnedSceneCode {
     if (![self manorTaskPipelineEnabled] || !bizKey.length) return;
     PSDJsBridge *bridge = [self activeManorBridgeForRPC];
@@ -6377,6 +6421,11 @@ static BOOL manorChanceCanFire(NSString *key, NSInteger maxAttempts) {
 // 抽抽乐版的 bizKey 特征：ip_ 前缀 / 含 ccl（含 ipccl、IPccl、cclyx）/ sign_free / exchange_task。
 static BOOL isChouchouScopedTask(NSString *bizKey, NSString *title, NSDictionary *task) {
     NSString *key = bizKey ? [bizKey lowercaseString] : @"";
+    // 庄园版同源任务不算抽抽乐：SHANGYEHUA_90_1（去杂货铺 90g 饲料）、
+    // SHANGYEHUA_DAILY_DRAW_TIMES（每日次数）等，bizKey 以 shangyehua_ 开头且不带 ip_ 前缀。
+    // 旧规则里 containsString:@"draw" 把 SHANGYEHUA_DAILY_DRAW_TIMES 误判成抽抽乐任务，
+    // 结果在庄园页用 ANTFARM_VILLA_TASK 去发它，服务端回 307 任务不存在。
+    if ([key hasPrefix:@"shangyehua_"]) return NO;
     if ([key containsString:@"chouchou"] || [key containsString:@"chouchoule"]) return YES;
     if ([key containsString:@"ccl"]) return YES;              // ccl_* / ipccl_* / IPccl_* / cclyx_*
     if ([key hasPrefix:@"ip_"]) return YES;                    // IP_SHANGYEHUA_TASK / IP_EXCHANGE_TASK_180 / IP_SIGN_FREE
@@ -6759,6 +6808,12 @@ static BOOL chouchouShouldSample(NSString *key) {
                         // 关键：场景码在派发时就锁定，不能等 dispatch_after 里再算（那时页面可能已切走）。
                         NSString *pinnedScene = [self activeChouchouSceneCode];
                         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                            // 先尝试激活（两段式第一步），再提交完成。失败不影响后续 do。
+                            if ([pinnedScene containsString:@"VILLA"]) {
+                                [self applyManorFarmTaskWithBizKey:bk sceneCode:pinnedScene];
+                            }
+                        });
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((wait + 1.2) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                             [self doManorFarmTaskWithBizKey:bk sceneCode:pinnedScene];
                         });
                         // 提交后补一次较晚的拉取，避免任务完成状态还没翻转就被漏掉
@@ -7244,6 +7299,17 @@ static BOOL chouchouShouldSample(NSString *key) {
                 }
                 if ([actObj isKindOfClass:NSDictionary.class]) {
                     NSDictionary *a = actObj;
+                    // endTime 是服务端给的精确到期时间（毫秒），比页面"还剩N天"准得多。
+                    // 页面倒计时是整天粒度的（显示 1 天 = 到次日 24:00），拿它算会差最多一整天。
+                    id endObj = a[@"endTime"];
+                    if (endObj) {
+                        NSTimeInterval endSec = [endObj doubleValue];
+                        if (endSec > 100000000000.0) endSec /= 1000.0; // 毫秒 → 秒
+                        NSTimeInterval nowTs2 = [[NSDate date] timeIntervalSince1970];
+                        if (endSec > nowTs2) {
+                            self.chouchouTabExpireAt = endSec;
+                        }
+                    }
                     NSMutableArray *kv = [NSMutableArray array];
                     for (NSString *k in a.allKeys) {
                         id v = a[k];
