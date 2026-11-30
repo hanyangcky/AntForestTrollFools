@@ -5926,9 +5926,13 @@ static BOOL isChouchouPageURL(NSString *urlString) {
     [self recordStage:[NSString stringWithFormat:@"蚂蚁庄园：Bridge 未就绪或已离开庄园/抽抽乐页面，本轮不发 RPC（当前页面：%@）", page]];
 }
 
+// 前向声明（定义在文件后面的 villa 段）
+static NSArray<NSString *> *villaAllTaskSceneCodes(void);
+
 // 当前应使用的任务场景码。
-// 抽抽乐：真机验证 ANTFARM_VILLA_TASK 拉回来的正好是抽抽乐那 7~9 个任务（其余场景码返回的是庄园全量任务或空）。
-// 庄园：继续用 ANTFARM。
+// 注意：抽抽乐 villa 用的是 taskSceneCode（ANTFARM_IP_DRAW_TASK / ANTFARM_DAILY_DRAW_TASK），
+// 之前写死的 ANTFARM_VILLA_TASK 服务端不认，villa 任务已改走独立通道（见 handleManorTaskList）。
+// 这里保留给庄园逻辑与兜底领奖使用。
 - (NSMutableDictionary *)chouchouSceneBindings {
     if (!_chouchouSceneBindings) {
         id saved = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"chouchouSceneBindings"];
@@ -6004,8 +6008,8 @@ static BOOL isChouchouPageURL(NSString *urlString) {
     if (self.chouchouSceneCode.length) {
         if (self.chouchouTabExpireAt <= 0 || self.chouchouTabExpireAt > now) return self.chouchouSceneCode;
     }
-    // 3) 兜底：已知能拉到抽抽乐任务的场景码
-    return @"ANTFARM_VILLA_TASK";
+    // 3) 兜底：villa 的真实活动码（缺省按金豆夺宝，任务自带 sceneCode 时会覆盖）
+    return @"ANTFARM_IP_DRAW_TASK";
 }
 
 // 抽抽乐"领取"按钮兜底点击。
@@ -6395,6 +6399,20 @@ static BOOL sCCDiscoveryRunning = NO;
     if (![self manorTaskPipelineEnabled]) return;
     PSDJsBridge *bridge = [self activeManorBridgeForRPC];
     if (!bridge) { [self logManorBridgeNotReady]; return; }
+
+    // 抽抽乐页：villa 必须用 taskSceneCode 拉，两个活动各拉一次。
+    // 旧路径用 sceneCode=ANTFARM_VILLA_TASK 永远拉不到（真机抓包确认服务端不认这个值）。
+    if (self.chouchouPageActive) {
+        static NSTimeInterval lastVillaQuery = 0;
+        NSTimeInterval vNow = [[NSDate date] timeIntervalSince1970];
+        if (vNow - lastVillaQuery < 3.0) return;
+        lastVillaQuery = vNow;
+        for (NSString *vsc in villaAllTaskSceneCodes()) {
+            [self queryVillaTasksWithTaskSceneCode:vsc];
+        }
+        return;
+    }
+
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
     NSString *timeStamp = [NSString stringWithFormat:@"%ld", (long)(now * 1000)];
     NSString *randNum = [AntForestManager getNumberRandom:15];
@@ -6470,6 +6488,103 @@ static BOOL sCCDiscoveryRunning = NO;
     } else {
         [self recordStage:[NSString stringWithFormat:@"蚂蚁庄园：已提交领取“%@”（任务奖励）...", title ?: taskId]];
     }
+}
+
+#pragma mark - 抽抽乐 villa（H5 抽奖机）任务
+// 以下参数全部来自 2026-11-30 真机抓包（Frida 注入页面，包住 AlipayJSBridge.call 拿到原文），不再靠猜：
+//   listFarmTask         {source:H5, sceneCode:ANTFARM, taskSceneCode:<活动码>}
+//   antiep.finishTask    {source:ADBASICLIB, sceneCode:<活动码>, taskType:<bizKey>, outBizNo:<bizKey>_<ms>_<hex8>}
+//   receiveFarmTaskAward {source:antfarm_villa, sceneCode:ANTFARM, taskId, awardType, taskSceneCode}
+// 活动码：手作暖冬 = ANTFARM_DAILY_DRAW_TASK（DAILY_*），金豆夺宝 = ANTFARM_IP_DRAW_TASK（IP_*）。
+// 关键：villa 用 taskSceneCode 这个字段，不是 sceneCode；之前写死的 ANTFARM_VILLA_TASK 服务端根本不认。
+
+static NSArray<NSString *> *villaAllTaskSceneCodes(void) {
+    return @[@"ANTFARM_IP_DRAW_TASK", @"ANTFARM_DAILY_DRAW_TASK"];
+}
+
+// 从任务的 IEP 追踪串里取活动码：
+// deliveryControlItem.iepTaskTracer = traceId:xxx~sceneCode:ANTFARM_IP_DRAW_TASK~groupId:...
+static NSString *villaTaskSceneCodeFromTask(NSDictionary *task) {
+    if (![task isKindOfClass:NSDictionary.class]) return nil;
+    id tracer = nil;
+    id dc = task[@"deliveryControlItem"];
+    if ([dc isKindOfClass:NSDictionary.class]) tracer = ((NSDictionary *)dc)[@"iepTaskTracer"];
+    if (![tracer isKindOfClass:NSString.class]) tracer = task[@"iepTaskTracer"];
+    if ([tracer isKindOfClass:NSString.class] && [(NSString *)tracer length]) {
+        for (NSString *seg in [(NSString *)tracer componentsSeparatedByString:@"~"]) {
+            if ([seg hasPrefix:@"sceneCode:"]) {
+                NSString *v = [seg substringFromIndex:10];
+                if (v.length) return v;
+            }
+        }
+    }
+    NSString *bk = [NSString stringWithFormat:@"%@", task[@"bizKey"] ?: task[@"taskId"] ?: @""];
+    NSString *at = [NSString stringWithFormat:@"%@", task[@"awardType"] ?: @""];
+    if ([bk hasPrefix:@"IP"] || [at hasPrefix:@"IP_"]) return @"ANTFARM_IP_DRAW_TASK";
+    if ([bk hasPrefix:@"SHANGYEHUA"] || [at hasPrefix:@"DAILY_"]) return @"ANTFARM_DAILY_DRAW_TASK";
+    return nil;
+}
+
+// 游戏类任务一律跳过（用户明确要求）：categorizationSecondLevel=Game / 带 game_id / bizKey 以 cclyx、IPccl 开头
+static BOOL villaTaskIsGame(NSDictionary *task) {
+    if (![task isKindOfClass:NSDictionary.class]) return NO;
+    id lv2 = task[@"categorizationSecondLevel"];
+    if ([lv2 isKindOfClass:NSString.class] && [@"Game" isEqualToString:(NSString *)lv2]) return YES;
+    id pm = task[@"categorizationParamModel"];
+    if ([pm isKindOfClass:NSDictionary.class] && ((NSDictionary *)pm)[@"game_id"] != nil) return YES;
+    NSString *bk = [NSString stringWithFormat:@"%@", task[@"bizKey"] ?: @""];
+    if ([bk hasPrefix:@"cclyx"] || [bk hasPrefix:@"IPccl"] || [bk containsString:@"game"] || [bk containsString:@"Game"]) return YES;
+    return NO;
+}
+
+- (void)queryVillaTasksWithTaskSceneCode:(NSString *)taskSceneCode {
+    if (self.enableObserveOnly) return;
+    if (!taskSceneCode.length) return;
+    PSDJsBridge *bridge = [self activeManorBridgeForRPC];
+    if (!bridge) return;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    NSString *timeStamp = [NSString stringWithFormat:@"%ld", (long)(now * 1000)];
+    NSString *randNum = [AntForestManager getNumberRandom:15];
+    NSString *url = self.manorH5Url ?: @"https://66666674.h5app.alipay.com/www/index.html";
+    NSString *tag = [taskSceneCode containsString:@"IP_DRAW"] ? @"IP" : @"DAILY";
+    NSString *arg = [NSString stringWithFormat:@"[{\"handlerName\":\"rpc\",\"data\":{\"operationType\":\"com.alipay.antfarm.listFarmTask\",\"showError\":false,\"showLoading\":false,\"requestData\":[{\"requestType\":\"NORMAL\",\"sceneCode\":\"ANTFARM\",\"source\":\"H5\",\"topTask\":\"\",\"taskSceneCode\":\"%@\",\"signSceneCode\":\"\"}],\"getResponse\":true},\"callbackId\":\"rpc_vsc%@_%@.%@\"}]", taskSceneCode, tag, timeStamp, randNum];
+    [bridge _doFlushMessageQueue:arg url:url];
+}
+
+- (void)finishVillaIepTaskWithBizKey:(NSString *)bizKey taskSceneCode:(NSString *)taskSceneCode {
+    if (self.enableObserveOnly) return;
+    if (!bizKey.length || !taskSceneCode.length) return;
+    PSDJsBridge *bridge = [self activeManorBridgeForRPC];
+    if (!bridge) return;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    NSString *ms = [NSString stringWithFormat:@"%ld", (long)(now * 1000)];
+    NSString *hex = [NSString stringWithFormat:@"%08x", (unsigned int)arc4random()];
+    NSString *outBizNo = [NSString stringWithFormat:@"%@_%@_%@", bizKey, ms, hex];
+    NSString *url = self.manorH5Url ?: @"https://66666674.h5app.alipay.com/www/index.html";
+    NSString *arg = [NSString stringWithFormat:@"[{\"handlerName\":\"rpc\",\"data\":{\"operationType\":\"com.alipay.antiep.finishTask\",\"showError\":false,\"showLoading\":false,\"requestData\":[{\"source\":\"ADBASICLIB\",\"sceneCode\":\"%@\",\"taskType\":\"%@\",\"requestType\":\"RPC\",\"outBizNo\":\"%@\"}],\"appName\":\"antiep\",\"facadeName\":\"AntiepWebRpc\",\"methodName\":\"finishTask\",\"getResponse\":true},\"callbackId\":\"rpc_fin%@_%@\"}]", taskSceneCode, bizKey, outBizNo, hex];
+    [bridge _doFlushMessageQueue:arg url:url];
+    [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：已上报完成 finishTask「%@」sceneCode=%@", bizKey, taskSceneCode]];
+}
+
+- (void)receiveVillaTaskAwardWithTask:(NSDictionary *)task taskSceneCode:(NSString *)taskSceneCode {
+    if (self.enableObserveOnly) return;
+    NSString *taskId = [NSString stringWithFormat:@"%@", task[@"taskId"] ?: task[@"bizKey"] ?: @""];
+    NSString *awardType = [NSString stringWithFormat:@"%@", task[@"awardType"] ?: @""];
+    if (!taskId.length || ![taskId isKindOfClass:NSString.class] || [taskId isEqualToString:@"(null)"]) return;
+    if (!taskSceneCode.length) return;
+    PSDJsBridge *bridge = [self activeManorBridgeForRPC];
+    if (!bridge) return;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    NSString *timeStamp = [NSString stringWithFormat:@"%ld", (long)(now * 1000)];
+    NSString *randNum = [AntForestManager getNumberRandom:15];
+    NSString *url = self.manorH5Url ?: @"https://66666674.h5app.alipay.com/www/index.html";
+    if ([awardType isEqualToString:@"(null)"]) awardType = @"";
+    // 参数与 2026-11-30 真机抓包逐字段对齐（taskId 用 bizKey，awardType/taskSceneCode 从任务对象取）：
+    // {"source":"antfarm_villa","sceneCode":"ANTFARM","requestType":"RPC","taskId":"202611jindouqiandao",
+    //  "awardType":"IP_DRAW_MACHINE_DRAW_TIMES","taskSceneCode":"ANTFARM_IP_DRAW_TASK"}
+    NSString *arg = [NSString stringWithFormat:@"[{\"handlerName\":\"rpc\",\"data\":{\"operationType\":\"com.alipay.antfarm.receiveFarmTaskAward\",\"showError\":false,\"showLoading\":false,\"requestData\":[{\"source\":\"antfarm_villa\",\"sceneCode\":\"ANTFARM\",\"requestType\":\"RPC\",\"taskId\":\"%@\",\"awardType\":\"%@\",\"taskSceneCode\":\"%@\"}],\"disableLimitView\":true,\"appName\":\"antfarm\",\"facadeName\":\"AntFarmWebRpc\",\"methodName\":\"receiveFarmTaskAward\",\"getResponse\":true},\"callbackId\":\"rpc_vaw_%@.%@\"}]", taskId, awardType, taskSceneCode, timeStamp, randNum];
+    [bridge _doFlushMessageQueue:arg url:url];
+    [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：已提交领取「%@」awardType=%@ sceneCode=%@", task[@"title"] ?: taskId, awardType.length ? awardType : @"-", taskSceneCode]];
 }
 
 // 抽抽乐/抽奖机会类任务识别：这类任务的奖励是"抽奖机会"而非饲料，
@@ -6797,7 +6912,12 @@ static BOOL chouchouShouldSample(NSString *key) {
                         self.lastManorFoodStock = currentStock;
                         [self recordStage:[NSString stringWithFormat:@"蚂蚁庄园：发现已完成任务“%@”，正在领取 %ldg 饲料（预估容量 %ldg/%ldg）...", title, (long)award, (long)currentStock, (long)limit]];
                     }
-                    [self receiveManorFarmTaskAwardWithTaskId:taskId title:title sceneCode:[self activeChouchouSceneCode]];
+                    NSString *villaClaimScene = onChouchouPage ? villaTaskSceneCodeFromTask(task) : nil;
+                    if (villaClaimScene.length) {
+                        [self receiveVillaTaskAwardWithTask:task taskSceneCode:villaClaimScene];
+                    } else {
+                        [self receiveManorFarmTaskAwardWithTaskId:taskId title:title sceneCode:[self activeChouchouSceneCode]];
+                    }
                     if (onChouchouPage) {
                         // 双保险：RPC 领奖参数若不被服务端接受，2 秒后直接点页面上该任务的"领取"按钮，
                         // 让页面用它自己的接口去领，成功率最高。
@@ -6874,6 +6994,35 @@ static BOOL chouchouShouldSample(NSString *key) {
                 if (shouldFire) {
                     if (onChouchouPage) ccTodo++;
                     if (onChouchouPage) {
+                        // villa（H5 抽奖机）：真机抓包确认"做任务"= 打开 targetUrl 浏览 + 上报 antiep.finishTask。
+                        // doFarmTask / applyFarmTask 服务端根本不认（任务状态一直不翻转），不能再走那条路。
+                        NSString *villaTodoScene = villaTaskSceneCodeFromTask(task);
+                        if (villaTodoScene.length) {
+                            if (villaTaskIsGame(task)) {
+                                ccSafetySkipped++;
+                                continue;
+                            }
+                            id canDo = task[@"canDoTask"];
+                            if ([canDo isKindOfClass:NSNumber.class] && ![canDo boolValue]) continue;
+                            NSString *villaJump = [self chouchouJumpUrlFromTask:task];
+                            if (![villaJump isKindOfClass:NSString.class] || !villaJump.length) {
+                                id tu = task[@"targetUrl"];
+                                if ([tu isKindOfClass:NSString.class]) villaJump = (NSString *)tu;
+                            }
+                            NSString *bk2 = [bizKey copy];
+                            NSString *vsc2 = [villaTodoScene copy];
+                            chanceFiredCount++;
+                            [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：开始任务「%@」（sceneCode=%@），先浏览 15 秒再上报完成", title, vsc2]];
+                            if (villaJump.length) silentlyPrefetchTaskUrl(villaJump);
+                            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                                [self finishVillaIepTaskWithBizKey:bk2 taskSceneCode:vsc2];
+                            });
+                            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(19.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                                [self queryManorFarmTasks];
+                            });
+                            taskDelayIndex++;
+                            continue;
+                        }
                         // 兑换型任务（如"消耗饲料换机会"）：服务端要的是页面弹窗确认，不是裸发 RPC。
                         // 真机截图确认：点「去完成」→ 弹"消耗180g饲料，可换取2次机会" → 点「确认兑换」。
                         // 这里直接点页面按钮、静默确认弹窗，让页面自己发正确的请求，比猜 RPC 参数可靠。

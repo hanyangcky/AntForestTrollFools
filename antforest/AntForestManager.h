@@ -173,6 +173,11 @@ NS_ASSUME_NONNULL_BEGIN
 -(void)receiveManorFarmTaskAwardWithTaskId:(NSString *)taskId title:(NSString *)title;
 -(void)receiveManorFarmTaskAwardWithTaskId:(NSString *)taskId title:(NSString *)title sceneCode:(NSString *)sceneCode;
 
+// 抽抽乐 villa（H5 抽奖机）真实接口 —— 参数来自真机抓包
+-(void)queryVillaTasksWithTaskSceneCode:(NSString *)taskSceneCode;
+-(void)finishVillaIepTaskWithBizKey:(NSString *)bizKey taskSceneCode:(NSString *)taskSceneCode;
+-(void)receiveVillaTaskAwardWithTask:(NSDictionary *)task taskSceneCode:(NSString *)taskSceneCode;
+
 -(void)queryTotalRank;
 -(void)queryRobFlag:(NSString*)uids;
 -(void)queryAccount:(NSString*)uids;
