@@ -1964,7 +1964,7 @@ static void installEarnEnergyCollector(id controller) {
 
     [self.view addSubview:grabber];
     UILabel *versionLabel = [[UILabel alloc] init];
-    versionLabel.text = @"当前版本：v3.3.11-chouche（抽抽乐自动任务版）";
+    versionLabel.text = @"当前版本：v3.3.12-chouche（抽抽乐自动任务版）";
     versionLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
     versionLabel.textColor = [UIColor systemGray2Color];
     versionLabel.textAlignment = NSTextAlignmentCenter;
@@ -2823,6 +2823,9 @@ static void portViewDidAppear(id self, SEL _cmd, BOOL animated) {
             [manager markManorPageActive:url.absoluteString];
             if (isFirstBind) {
                 [manager recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：已进入活动页，开关已开启，开始自动做任务攒抽奖机会（游戏/捐赠任务跳过，不自动抽奖）| %@", url.absoluteString]];
+                // 页面里有多个活动（手作暖冬 / 金豆夺宝），各自场景码不同。
+                // 这里启动识别：读页面 tab 名与活动倒计时，对未识别的活动自动切过去抓 sceneCode。
+                [manager startChouchouDiscovery];
             }
         } else {
             // 页面刚打开时 Bridge 常常还没就绪，重试几次即可，日志 60 秒内只提示一次，避免刷屏
@@ -2833,13 +2836,18 @@ static void portViewDidAppear(id self, SEL _cmd, BOOL animated) {
                 [manager recordStage:@"🐔 抽抽乐：页面 Bridge 还未就绪，正在重试..."];
             }
         }
-        // 抽抽乐页是独立 H5，Bridge 与任务列表都可能晚于页面加载完成，多档延时兜底重拉
-        NSArray<NSNumber *> *delays = @[@500, @1500, @3000, @6000];
+        // 抽抽乐页是独立 H5，Bridge 与任务列表都可能晚于页面加载完成，多档延时兜底重拉。
+        // 后面那段重复查询去掉，交给 startChouchouDiscovery 按 tab 逐个处理，避免用错场景码乱拉。
+        NSArray<NSNumber *> *delays = @[@800, @2500];
         for (NSNumber *d in delays) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([d integerValue] * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
                 [manager queryManorFarmTasks];
             });
         }
+        // Bridge 就绪可能晚于首次绑定，3 秒后再尝试启动一次识别（幂等，运行中会跳过）
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [manager startChouchouDiscovery];
+        });
         // 抽抽乐任务场景码已确认（ANTFARM_VILLA_TASK），不再发探测请求，避免多余 RPC 与日志噪音
     }
     addLogButton(self, revealLeaf);

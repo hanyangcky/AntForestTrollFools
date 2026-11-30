@@ -5422,13 +5422,15 @@ static NSInteger extractTaskBrowseSeconds(NSDictionary *baseInfo, NSDictionary *
 
 #pragma mark - 蚂蚁庄园全自动模块
 
-- (void)executeManorScriptOnWebView:(NSString *)js {
-    if (!js.length) return;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        NSMutableSet *targets = [NSMutableSet set];
-        SEL evalSel = @selector(evaluateJavaScript:completionHandler:);
-        
-        // 1. 如果有绑定的 manorBridge，提取其 webView
+// 收集可执行 JS 的 WebView / ContentView（必须在主线程调用）。
+// 白名单修复（关键）：原来只认 66666674 / 2017090512380701 / antfarm / manor，
+// 而抽抽乐页 URL 是 render.alipay.com/p/yuyan/180020380000000182/prizeMachine.html?source=antfarm_villa，
+// 这几个关键词一个都不命中 → 「点去完成」「点确认兑换」这些 JS 从来没在抽抽乐页执行过。
+- (NSMutableSet *)manorScriptTargets {
+    NSMutableSet *targets = [NSMutableSet set];
+    SEL evalSel = @selector(evaluateJavaScript:completionHandler:);
+    
+    // 1. 优先使用已绑定的 manorBridge
         id mb = self.manorBridge;
         if (mb && mb != self.jsBridge) {
             if ([mb respondsToSelector:@selector(contentView)]) {
@@ -5445,36 +5447,47 @@ static NSInteger extractTaskBrowseSeconds(NSDictionary *baseInfo, NSDictionary *
             }
         }
         
-        // 2. 如果 targets 为空，扫描当前显示中的庄园 WKWebView
-        if (targets.count == 0) {
-            NSArray *windows = [UIApplication sharedApplication].windows;
-            for (UIWindow *win in windows) {
-                if (!win) continue;
-                NSMutableArray *stack = [NSMutableArray arrayWithObject:win];
-                while (stack.count > 0) {
-                    UIView *v = stack.lastObject;
-                    [stack removeLastObject];
-                    if ([v respondsToSelector:evalSel]) {
-                        if (!v.hidden && v.alpha > 0.01) {
-                            if ([v respondsToSelector:@selector(URL)]) {
-                                NSURL *u = ((id (*)(id, SEL))objc_msgSend)(v, @selector(URL));
-                                if (u) {
-                                    NSString *us = u.absoluteString.lowercaseString;
-                                    if ([us containsString:@"60000002"] || [us containsString:@"180020010001247580"] || [us containsString:@"home.html"]) {
-                                        continue;
-                                    }
-                                    if ([us containsString:@"66666674"] || [us containsString:@"2017090512380701"] || [us containsString:@"antfarm"] || [us containsString:@"manor"]) {
-                                        [targets addObject:v];
-                                    }
+    
+    // 2. 没有绑定时扫描当前可见的 WebView
+    if (targets.count == 0) {
+        NSArray *windows = [UIApplication sharedApplication].windows;
+        for (UIWindow *win in windows) {
+            if (!win) continue;
+            NSMutableArray *stack = [NSMutableArray arrayWithObject:win];
+            while (stack.count > 0) {
+                UIView *v = stack.lastObject;
+                [stack removeLastObject];
+                if ([v respondsToSelector:evalSel]) {
+                    if (!v.hidden && v.alpha > 0.01) {
+                        if ([v respondsToSelector:@selector(URL)]) {
+                            NSURL *u = ((id (*)(id, SEL))objc_msgSend)(v, @selector(URL));
+                            if (u) {
+                                NSString *us = u.absoluteString.lowercaseString;
+                                if ([us containsString:@"60000002"] || [us containsString:@"180020010001247580"] || [us containsString:@"home.html"]) {
+                                    continue;
+                                }
+                                if ([us containsString:@"66666674"] || [us containsString:@"2017090512380701"] ||
+                                    [us containsString:@"antfarm"] || [us containsString:@"manor"] ||
+                                    [us containsString:@"180020380000000182"] || [us containsString:@"prizemachine"] ||
+                                    [us containsString:@"180020010001256918"] || [us containsString:@"villa"]) {
+                                    [targets addObject:v];
                                 }
                             }
                         }
                     }
-                    [stack addObjectsFromArray:v.subviews];
                 }
+                [stack addObjectsFromArray:v.subviews];
             }
         }
-        
+    }
+    return targets;
+}
+
+- (void)executeManorScriptOnWebView:(NSString *)js {
+    if (!js.length) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSSet *targets = [self manorScriptTargets];
+        SEL evalSel = @selector(evaluateJavaScript:completionHandler:);
         for (id target in targets) {
             if ([target respondsToSelector:evalSel]) {
                 @try {
@@ -5483,6 +5496,37 @@ static NSInteger extractTaskBrowseSeconds(NSDictionary *baseInfo, NSDictionary *
                 } @catch (NSException *e) {}
             }
         }
+    });
+}
+
+// 带返回值的 JS 执行：探测页面 DOM（活动名 / 倒计时 / 机会数）时用。
+// 取第一个非空返回即回调，避免多个 WebView 重复回调。
+- (void)evaluateManorScriptWithResult:(NSString *)js completion:(void (^)(NSString *result))completion {
+    if (!js.length) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSSet *targets = [self manorScriptTargets];
+        SEL evalSel = @selector(evaluateJavaScript:completionHandler:);
+        if (!targets.count) { if (completion) completion(nil); return; }
+        __block BOOL finished = NO;
+        for (id target in targets) {
+            if (![target respondsToSelector:evalSel]) continue;
+            @try {
+                ((void (*)(id, SEL, NSString *, void (^)(id, NSError *)))objc_msgSend)(target, evalSel, js, ^(id res, NSError *err) {
+                    if (finished || err) return;
+                    NSString *text = nil;
+                    if ([res isKindOfClass:NSString.class]) text = (NSString *)res;
+                    else if (res) text = [NSString stringWithFormat:@"%@", res];
+                    if (text.length && ![text isEqualToString:@"null"]) {
+                        finished = YES;
+                        if (completion) completion(text);
+                    }
+                });
+            } @catch (NSException *e) {}
+        }
+        // 兜底：1.5 秒内谁都没回，回调 nil，避免上层回调永远悬着
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!finished) { finished = YES; if (completion) completion(nil); }
+        });
     });
 }
 
@@ -5884,9 +5928,82 @@ static BOOL isChouchouPageURL(NSString *urlString) {
 // 当前应使用的任务场景码。
 // 抽抽乐：真机验证 ANTFARM_VILLA_TASK 拉回来的正好是抽抽乐那 7~9 个任务（其余场景码返回的是庄园全量任务或空）。
 // 庄园：继续用 ANTFARM。
+- (NSMutableDictionary *)chouchouSceneBindings {
+    if (!_chouchouSceneBindings) {
+        id saved = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"chouchouSceneBindings"];
+        _chouchouSceneBindings = [saved isKindOfClass:NSDictionary.class] ? [saved mutableCopy] : [NSMutableDictionary dictionary];
+    }
+    return _chouchouSceneBindings;
+}
+
+// 把页面倒计时文本换算成秒。"剩余3天2小时" → 266400；"明天结束" → 86400。
+- (NSTimeInterval)afSecondsFromCountdownText:(NSString *)text {
+    if (!text.length) return 0;
+    NSTimeInterval total = 0;
+    BOOL matched = NO;
+    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"(\\d+)\\s*(天|日|小时|时|分钟|分|秒)" options:0 error:nil];
+    for (NSTextCheckingResult *m in [re matchesInString:text options:0 range:NSMakeRange(0, text.length)]) {
+        NSInteger v = [[text substringWithRange:[m rangeAtIndex:1]] integerValue];
+        NSString *unit = [text substringWithRange:[m rangeAtIndex:2]];
+        if ([unit isEqualToString:@"天"] || [unit isEqualToString:@"日"]) total += v * 86400.0;
+        else if ([unit isEqualToString:@"小时"] || [unit isEqualToString:@"时"]) total += v * 3600.0;
+        else if ([unit isEqualToString:@"分钟"] || [unit isEqualToString:@"分"]) total += v * 60.0;
+        else total += v;
+        matched = YES;
+    }
+    if (!matched) {
+        if ([text containsString:@"明天"]) return 86400.0;
+        if ([text containsString:@"后天"]) return 172800.0;
+        return 0;
+    }
+    return total;
+}
+
+// 把 sceneCode 绑到"活动 tab 名"上，并记录该活动的到期时间。
+// 活动周期性更换 → 到期后绑定自动失效，下次进页面重新抓，不会一直拿旧场景码打新活动。
+- (void)bindChouchouSceneCode:(NSString *)scene forTab:(NSString *)tab expireAt:(NSTimeInterval)expire {
+    if (!scene.length || !tab.length) return;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    NSTimeInterval exp = (expire > now) ? expire : (now + 4 * 3600.0);
+    NSDictionary *prev = self.chouchouSceneBindings[tab];
+    BOOL sameAsBefore = [prev isKindOfClass:NSDictionary.class] && [prev[@"scene"] isEqual:scene];
+    self.chouchouSceneBindings[tab] = @{@"scene": scene, @"expire": @(exp)};
+    [[NSUserDefaults standardUserDefaults] setObject:self.chouchouSceneBindings forKey:@"chouchouSceneBindings"];
+    if (sameAsBefore) return; // 值没变就不重复刷日志，只静默续期
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.dateFormat = @"MM-dd HH:mm";
+    NSString *expText = [df stringFromDate:[NSDate dateWithTimeIntervalSince1970:exp]];
+    [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：已绑定「%@」→ sceneCode=%@（有效期至 %@）", tab, scene, expText]];
+}
+
+- (NSString *)sceneCodeForTab:(NSString *)tab {
+    if (!tab.length) return nil;
+    NSDictionary *b = self.chouchouSceneBindings[tab];
+    if (![b isKindOfClass:NSDictionary.class]) return nil;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    NSTimeInterval exp = [b[@"expire"] doubleValue];
+    NSString *scene = b[@"scene"];
+    if (![scene isKindOfClass:NSString.class] || !scene.length) return nil;
+    if (exp > 0 && exp <= now) {
+        [self.chouchouSceneBindings removeObjectForKey:tab];
+        [[NSUserDefaults standardUserDefaults] setObject:self.chouchouSceneBindings forKey:@"chouchouSceneBindings"];
+        return nil;
+    }
+    return scene;
+}
+
 - (NSString *)activeChouchouSceneCode {
     if (!self.chouchouPageActive) return @"ANTFARM";
-    if (self.chouchouSceneCode.length) return self.chouchouSceneCode;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    // 1) 当前选中的 tab 有未过期绑定 → 就用它（这是最准的，抓的是页面自己发的请求）
+    NSString *tab = self.chouchouCurrentTab;
+    NSString *bound = [self sceneCodeForTab:tab];
+    if (bound.length) return bound;
+    // 2) 全局抓到的场景码，且未超过活动到期时间
+    if (self.chouchouSceneCode.length) {
+        if (self.chouchouTabExpireAt <= 0 || self.chouchouTabExpireAt > now) return self.chouchouSceneCode;
+    }
+    // 3) 兜底：已知能拉到抽抽乐任务的场景码
     return @"ANTFARM_VILLA_TASK";
 }
 
@@ -5979,6 +6096,166 @@ static BOOL isBrowseLikeChouchouTask(NSString *title, NSString *desc) {
     NSString *t = [NSString stringWithFormat:@"%@ %@", title ?: @"", desc ?: @""];
     return [t containsString:@"浏览"] || [t containsString:@"逛"] || [t containsString:@"观看"] ||
            [t containsString:@"看视频"] || [t containsString:@"停留"] || [t containsString:@"秒"];
+}
+
+static BOOL sCCDiscoveryRunning = NO;
+
+// 探测抽抽乐页面结构：活动 tab 名、当前选中哪个、活动倒计时、机会数文案（带 x 坐标）。
+// 之所以要读 DOM：上次把"手作暖冬"和"金豆夺宝"标反，就是拿 sceneCode 字符串硬猜活动名。
+// 规则是——名称只能从页面读，id/sceneCode 只能从抓包拿，两者配对才算事实。
+- (void)probeChouchouPageInfoWithCompletion:(void (^)(NSArray *tabNames, NSString *currentTab))completion {
+    if (!self.chouchouPageActive) { if (completion) completion(nil, nil); return; }
+    NSString *js = @"(()=>{try{"
+        "var res={tabs:[],nums:[],dl:[]};"
+        "var all=document.querySelectorAll('*');"
+        "function T(e){return (e.innerText||e.textContent||'').trim();}"
+        "function SEL(e){var p=e,i=0;while(p&&i<4){var c=(p.className||'').toString().toLowerCase();"
+        "if(/(^|[^a-z])(active|selected|current|checked|focus)([^a-z]|$)/.test(c))return 1;p=p.parentElement;i++;}return 0;}"
+        "for(var i=0;i<all.length&&i<4000;i++){var el=all[i];if(el.children.length>2)continue;"
+        "var t=T(el);if(!t||t.length>60)continue;var r=el.getBoundingClientRect();if(r.height<=0)continue;"
+        "if(t.length<=14&&r.top<360&&/系列|夺宝|抽抽乐|暖冬|活动|专场/.test(t)){res.tabs.push({t:t,x:Math.round(r.left),y:Math.round(r.top),sel:SEL(el)});}"
+        "if(t.length<=24&&/还剩|剩余|次数/.test(t)&&/\\d/.test(t)){res.nums.push({t:t,x:Math.round(r.left),y:Math.round(r.top)});}"
+        "if(t.length<=30&&/剩余|倒计时|后结束/.test(t)&&/\\d/.test(t)){res.dl.push(t);}"
+        "}"
+        "return JSON.stringify(res);}catch(e){return 'ERR';}})();";
+
+    [self evaluateManorScriptWithResult:js completion:^(NSString *result) {
+        if (!result.length || [result isEqualToString:@"ERR"]) {
+            [self recordStage:@"🐔 抽抽乐·页面识别：没读到页面信息（JS 未注入或页面结构异常）"];
+            if (completion) completion(nil, nil);
+            return;
+        }
+        NSData *d = [result dataUsingEncoding:NSUTF8StringEncoding];
+        id obj = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+        if (![obj isKindOfClass:NSDictionary.class]) {
+            if (completion) completion(nil, nil);
+            return;
+        }
+        NSArray *tabs = [obj[@"tabs"] isKindOfClass:NSArray.class] ? obj[@"tabs"] : @[];
+        NSMutableArray *names = [NSMutableArray array];
+        NSMutableArray *desc = [NSMutableArray array];
+        NSString *current = nil;
+        for (NSDictionary *t in tabs) {
+            if (![t isKindOfClass:NSDictionary.class]) continue;
+            NSString *n = [t[@"t"] isKindOfClass:NSString.class] ? t[@"t"] : nil;
+            if (!n.length || [names containsObject:n]) continue;
+            [names addObject:n];
+            BOOL sel = ([t[@"sel"] integerValue] == 1);
+            if (sel && !current) current = n;
+            [desc addObject:[NSString stringWithFormat:@"%@%@", n, sel ? @"(选中)" : @""]];
+        }
+
+        // 倒计时 → 活动到期时间戳。活动周期性更换，到期后绑定自动失效并重新抓取。
+        NSArray *dl = [obj[@"dl"] isKindOfClass:NSArray.class] ? obj[@"dl"] : @[];
+        NSString *dlText = dl.count ? [NSString stringWithFormat:@"%@", dl.firstObject] : @"";
+        NSTimeInterval sec = [self afSecondsFromCountdownText:dlText];
+        if (sec > 0) {
+            self.chouchouTabExpireAt = [[NSDate date] timeIntervalSince1970] + sec;
+        }
+
+        // 机会数文案（带 x 坐标），用来把"左/右"和具体数字对上，避免再搞错活动归属
+        NSArray *nums = [obj[@"nums"] isKindOfClass:NSArray.class] ? obj[@"nums"] : @[];
+        NSMutableArray *numDesc = [NSMutableArray array];
+        for (NSDictionary *n in nums) {
+            if (![n isKindOfClass:NSDictionary.class]) continue;
+            NSString *t = [n[@"t"] isKindOfClass:NSString.class] ? n[@"t"] : @"";
+            if (!t.length) continue;
+            [numDesc addObject:[NSString stringWithFormat:@"x%@:%@", n[@"x"] ?: @"?", t]];
+        }
+
+        NSMutableArray *parts = [NSMutableArray array];
+        if (desc.count) [parts addObject:[NSString stringWithFormat:@"tab=[%@]", [desc componentsJoinedByString:@" / "]]];
+        if (dlText.length) [parts addObject:[NSString stringWithFormat:@"剩余=%@（≈%.1f 小时）", dlText, sec / 3600.0]];
+        if (numDesc.count) [parts addObject:[NSString stringWithFormat:@"机会=[%@]", [numDesc componentsJoinedByString:@"; "]]];
+        if (parts.count) {
+            [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐·页面识别 %@", [parts componentsJoinedByString:@" | "]]];
+        }
+
+        if (current.length && ![current isEqualToString:self.chouchouCurrentTab]) {
+            self.chouchouCurrentTab = current;
+            [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：当前活动 =「%@」", current]];
+        }
+        if (completion) completion(names, current);
+    }];
+}
+
+// 点击页面上名为 name 的活动 tab（只点文字完全一致、且在页面顶部区域内的元素）
+- (void)clickChouchouTabNamed:(NSString *)name {
+    if (!name.length) return;
+    NSString *js = [NSString stringWithFormat:
+        @"(()=>{try{var name=\"%@\";var all=document.querySelectorAll('*');"
+         "for(var i=0;i<all.length;i++){var el=all[i];if(el.children.length>2)continue;"
+         "var t=(el.innerText||'').trim();if(t!==name)continue;var r=el.getBoundingClientRect();"
+         "if(r.height<=0||r.top>360)continue;try{el.click();}catch(e){}return 'ok';}"
+         "return 'notfound';}catch(e){return 'err';}})();",
+        [self afJsEscape:name]];
+    [self executeManorScriptOnWebView:js];
+}
+
+// 进抽抽乐页后自动发现各活动的 sceneCode：
+// 探测页面 tab → 对每个"还没有绑定"的 tab 依次切过去（页切过去时自己会发 listFarmTask，
+// 抓包拿到 sceneCode 后按 tab 名绑定）→ 最后切回原 tab 并拉一次任务。
+- (void)startChouchouDiscovery {
+    if (!self.chouchouPageActive || !self.enableAutoChouchou) return;
+    if (sCCDiscoveryRunning) return;
+    sCCDiscoveryRunning = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (!self.chouchouPageActive) { sCCDiscoveryRunning = NO; return; }
+        [self probeChouchouPageInfoWithCompletion:^(NSArray *tabNames, NSString *currentTab) {
+            if (tabNames.count < 2) { sCCDiscoveryRunning = NO; return; }
+            NSMutableArray *need = [NSMutableArray array];
+            for (NSString *n in tabNames) {
+                if ([self sceneCodeForTab:n].length == 0) [need addObject:n];
+            }
+            if (!need.count) {
+                [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：%lu 个活动的场景码都已识别，按各自场景码分别拉任务", (unsigned long)tabNames.count]];
+                sCCDiscoveryRunning = NO;
+                return;
+            }
+            [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：%lu 个活动里有 %lu 个还没识别场景码（%@），开始自动切换抓取...",
+                               (unsigned long)tabNames.count, (unsigned long)need.count, [need componentsJoinedByString:@"、"]]];
+            [self scanChouchouTabs:need index:0 returnTo:currentTab];
+        }];
+    });
+}
+
+- (void)scanChouchouTabs:(NSArray *)tabs index:(NSInteger)idx returnTo:(NSString *)returnTo {
+    if (!self.chouchouPageActive) { sCCDiscoveryRunning = NO; return; }
+    if (idx >= tabs.count) {
+        if (returnTo.length) {
+            self.chouchouCurrentTab = returnTo;
+            [self clickChouchouTabNamed:returnTo];
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self probeChouchouPageInfoWithCompletion:^(NSArray *names, NSString *cur) {
+                [self queryManorFarmTasks];
+                sCCDiscoveryRunning = NO;
+            }];
+        });
+        return;
+    }
+    NSString *name = tabs[idx];
+    [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：正在切到「%@」以识别其场景码...", name]];
+    // 乐观更新：切过去后页面发的 listFarmTask 归到这个 tab 名下
+    self.chouchouCurrentTab = name;
+    [self clickChouchouTabNamed:name];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self probeChouchouPageInfoWithCompletion:^(NSArray *names, NSString *cur) {
+            NSString *scene = [self sceneCodeForTab:name];
+            if (scene.length) {
+                [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：「%@」的 sceneCode = %@（已识别，开始处理它的任务）", name, scene]];
+                // 既然已经站在这个活动的页面上、场景码也拿到了，就先把这个活动的任务做一遍，
+                // 再切下一个——否则只有"当前 tab"的活动能被处理，另一个永远做不了。
+                [self queryManorFarmTasks];
+            } else {
+                [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：「%@」没抓到场景码（切过去后页面没发 listFarmTask）", name]];
+            }
+            // 给这个活动的任务留出处理时间，再切下一个
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(14.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [self scanChouchouTabs:tabs index:idx + 1 returnTo:returnTo];
+            });
+        }];
+    });
 }
 
 - (void)queryManorFarmTasks {
@@ -6175,9 +6452,19 @@ static BOOL chouchouShouldSample(NSString *key) {
     NSRange dot = [op rangeOfString:@"." options:NSBackwardsSearch];
     if (dot.location != NSNotFound) shortOp = [op substringFromIndex:dot.location + 1];
 
-    // 注意：不要在这里"看到非 ANTFARM 场景码就采纳"。
-    // 抓包同样会看到插件自己发的探测请求，之前就是这样把场景码一路覆盖成了 ANTFARM_VILLA_TASK/DRAW 等，
-    // 造成场景码来回抖动。正确做法是：默认用已验证的 ANTFARM_VILLA_TASK，探测结果只在探测回包里判断。
+    // listFarmTask 是页面"进页面 / 切 tab"时必然发出的请求，它的 sceneCode 就是当前 tab 活动的场景码。
+    // 把它和「当前 tab 名」绑定（tab 名从页面 DOM 探测得到），并带上活动到期时间。
+    // 这样做的意义：抽抽乐里有多个活动（手作暖冬 / 金豆夺宝），各自场景码不同，
+    // 单个全局 chouchouSceneCode 根本不够用——之前就是把两者混成一个，才一直搞错归属。
+    if ([shortOp containsString:@"listFarmTask"] && scene.length &&
+        ![scene isEqualToString:@"ANTFARM"] && self.chouchouPageActive) {
+        NSString *tab = self.chouchouCurrentTab;
+        if (tab.length) {
+            [self bindChouchouSceneCode:scene forTab:tab expireAt:self.chouchouTabExpireAt];
+        } else if (![self.chouchouSceneCode isEqualToString:scene]) {
+            self.chouchouSceneCode = scene;
+        }
+    }
 
     if (seen.count > 60) return;
     NSString *key = [NSString stringWithFormat:@"%@|%@|%@|%@|%@", shortOp, scene ?: @"", reqType ?: @"", bizKey ?: @"", taskId ?: @""];
@@ -6539,6 +6826,7 @@ static BOOL chouchouShouldSample(NSString *key) {
 }
 
 @synthesize friendsRank = _friendsRank;
+@synthesize chouchouSceneBindings = _chouchouSceneBindings;
 
 - (NSMutableDictionary *)friendsRank {
     if (!_friendsRank || !_friendsRank.count) {
