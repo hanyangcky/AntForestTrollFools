@@ -5893,20 +5893,55 @@ static BOOL isChouchouPageURL(NSString *urlString) {
 // 抽抽乐"领取"按钮兜底点击。
 // 页面自己知道该调哪个接口、带什么参数（我们的 RPC 猜测已被服务端拒绝），所以直接点它的"领取"按钮最稳。
 // 严格只点文字恰好等于"领取"的元素，并且要求其上级容器里包含该任务标题，绝不触碰"立即抽奖"。
-- (void)clickChouchouClaimButtonForTitle:(NSString *)title delay:(NSTimeInterval)delay {
-    if (!self.chouchouPageActive || !title.length) return;
-    NSString *safe = [title stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"];
-    safe = [safe stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
+// JS 字符串转义（放进 document 脚本里的变量值）
+- (NSString *)afJsEscape:(NSString *)str {
+    if (!str.length) return @"";
+    NSString *r = [str stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"];
+    r = [r stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
+    r = [r stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+    return r;
+}
+
+// 通用：在页面上找到包含 title 的任务卡片，点击其中文字恰好为 label 的按钮。
+// label 只允许「领取」「去完成」这类明确动作词，绝不触碰「立即抽奖」。
+- (void)clickChouchouButtonWithLabel:(NSString *)label nearTitle:(NSString *)title delay:(NSTimeInterval)delay {
+    if (!self.chouchouPageActive || !label.length || !title.length) return;
     NSString *js = [NSString stringWithFormat:
         @"(()=>{try{"
-         "var title=\"%@\";"
+         "var label=\"%@\",title=\"%@\";"
          "var nodes=Array.from(document.querySelectorAll('button,div,span,a,[role=\"button\"]'));"
-         "var btns=nodes.filter(function(el){var t=(el.innerText||el.textContent||'').trim();return t==='领取'&&el.children.length===0;});"
+         "var btns=nodes.filter(function(el){var t=(el.innerText||el.textContent||'').trim();return t===label&&el.children.length===0;});"
          "for(var i=0;i<btns.length;i++){var b=btns[i];var p=b;"
          "for(var k=0;k<8&&p;k++){var pt=(p.innerText||'');"
-         "if(pt.indexOf(title)>=0){try{b.click();}catch(e){}return 'clicked';}"
+         "if(pt.indexOf(title)>=0){try{b.click();}catch(e){}return 'ok';}"
          "p=p.parentElement;}}"
-         "return 'notfound';}catch(e){return 'err';}})();", safe];
+         "return 'notfound';}catch(e){return 'err';}})();",
+        [self afJsEscape:label], [self afJsEscape:title]];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self executeManorScriptOnWebView:js];
+    });
+}
+
+// 领取按钮兜底（沿用旧名，内部走通用点击）
+- (void)clickChouchouClaimButtonForTitle:(NSString *)title delay:(NSTimeInterval)delay {
+    [self clickChouchouButtonWithLabel:@"领取" nearTitle:title delay:delay];
+}
+
+// 静默确认「消耗饲料换机会」弹窗。
+// 真机截图确认：点「去完成」后会弹出"消耗180g饲料，可换取2次机会"的确认框，按钮为「取消 / 确认兑换」。
+// 这里只点文字恰好是「确认兑换」的按钮（该文案极独特，不会误点「立即抽奖」或「取消」）。
+- (void)confirmChouchouExchangeDialogAfter:(NSTimeInterval)delay {
+    if (!self.chouchouPageActive) return;
+    NSString *js = @"(()=>{try{"
+        "var nodes=Array.from(document.querySelectorAll('button,div,span,a,[role=\"button\"]'));"
+        "for(var i=0;i<nodes.length;i++){var el=nodes[i];"
+        "var t=(el.innerText||el.textContent||'').trim();"
+        "if(t==='确认兑换'&&el.children.length===0){try{el.click();}catch(e){}return 'ok';}}"
+        "var txt=document.body?document.body.innerText:'';"
+        "if(txt.indexOf('消耗')>=0&&txt.indexOf('饲料')>=0&&txt.indexOf('机会')>=0){"
+        "for(var j=0;j<nodes.length;j++){var e2=nodes[j];var t2=(e2.innerText||'').trim();"
+        "if((t2==='确认'||t2==='确定')&&e2.children.length===0){try{e2.click();}catch(e){}return 'ok2';}}}"
+        "return 'notfound';}catch(e){return 'err';}})();";
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [self executeManorScriptOnWebView:js];
     });
@@ -6129,13 +6164,17 @@ static BOOL chouchouShouldSample(NSString *key) {
     if ([seen containsObject:key]) return;
     [seen addObject:key];
 
-    [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐·RPC抓包 %@ | sceneCode=%@ | requestType=%@ | source=%@ | bizKey=%@ | taskId=%@",
+    // 请求参数摘录（截断）：兑换类接口的关键参数往往不在 sceneCode/bizKey 上，
+    // 把 requestData 原文记下来，才能照着复现。
+    NSString *rd = [self afFirstRegexGroupIn:msgStr pattern:@"\"requestData\"\\s*:\\s*(\\[[^\\]]*\\])"];
+    if (rd.length > 180) rd = [[rd substringToIndex:180] stringByAppendingString:@"..."];
+    [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐·RPC抓包 %@ | sceneCode=%@ | requestType=%@ | bizKey=%@ | taskId=%@ | 参数=%@",
                        shortOp,
                        scene.length ? scene : @"(无)",
                        reqType.length ? reqType : @"(无)",
-                       source.length ? source : @"(无)",
                        bizKey.length ? bizKey : @"-",
-                       taskId.length ? taskId : @"-"]];
+                       taskId.length ? taskId : @"-",
+                       rd.length ? rd : @"-"]];
 }
 
 // 抽抽乐场景码探测：如果抓不到页面自己的请求，就主动试探几个候选 sceneCode，
@@ -6364,7 +6403,28 @@ static BOOL chouchouShouldSample(NSString *key) {
                 if (shouldFire) {
                     if (onChouchouPage) ccTodo++;
                     if (onChouchouPage) {
-                        // 抽抽乐任务服务端会校验"真实浏览"，不能只发一个 doFarmTask 就完事。
+                        // 兑换型任务（如"消耗饲料换机会"）：服务端要的是页面弹窗确认，不是裸发 RPC。
+                        // 真机截图确认：点「去完成」→ 弹"消耗180g饲料，可换取2次机会" → 点「确认兑换」。
+                        // 这里直接点页面按钮、静默确认弹窗，让页面自己发正确的请求，比猜 RPC 参数可靠。
+                        BOOL isExchangeTask = ([title containsString:@"兑换"] || [title containsString:@"消耗"]);
+                        if (isExchangeTask) {
+                            chanceFiredCount++;
+                            [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：任务“%@”为兑换型，正在点击「去完成」并静默确认弹窗...", title]];
+                            [self clickChouchouButtonWithLabel:@"去完成" nearTitle:title delay:0.3];
+                            [self confirmChouchouExchangeDialogAfter:2.0];
+                            // 弹窗动画慢时兜一次（此时若已关闭，匹配不到「确认兑换」会自行放弃）
+                            [self confirmChouchouExchangeDialogAfter:3.6];
+                            // 兑换是本地即时生效，稍等再拉一次就能看到状态与机会数变化
+                            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                                [self queryManorFarmTasks];
+                            });
+                            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                                [self queryManorFarmTasks];
+                            });
+                            taskDelayIndex++;
+                            continue;
+                        }
+                        // 浏览型任务服务端会校验"真实浏览"，不能只发一个 doFarmTask 就完事。
                         // 照抄原插件做森林寻宝浏览任务的做法：先后台真实访问任务链接，停留够时长，再提交完成。
                         NSString *jumpUrl = [self chouchouJumpUrlFromTask:task];
                         BOOL browseLike = isBrowseLikeChouchouTask(title, desc);
