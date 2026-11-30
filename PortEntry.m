@@ -1964,7 +1964,7 @@ static void installEarnEnergyCollector(id controller) {
 
     [self.view addSubview:grabber];
     UILabel *versionLabel = [[UILabel alloc] init];
-    versionLabel.text = @"当前版本：v3.3.5-chouche（抽抽乐自动任务版）";
+    versionLabel.text = @"当前版本：v3.3.6-chouche（抽抽乐自动任务版）";
     versionLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
     versionLabel.textColor = [UIColor systemGray2Color];
     versionLabel.textAlignment = NSTextAlignmentCenter;
@@ -2840,6 +2840,8 @@ static void portViewDidAppear(id self, SEL _cmd, BOOL animated) {
                 [manager queryManorFarmTasks];
             });
         }
+        // 抽抽乐任务用的是页面自己那套 sceneCode，未知时主动探测一次（知道后不再探测）
+        [manager probeChouchouSceneCodes];
     }
     addLogButton(self, revealLeaf);
 }
@@ -3003,6 +3005,14 @@ static void portDoFlushMessageQueue(id self, SEL _cmd, id msg, id url) {
                     [AntForestManager sharedInstance].lastRpcOperationType = [extractedOp copy];
                     if (isStrictPkOperationName(extractedOp)) {
                         [AntForestManager sharedInstance].lastPkInteractionTime = [[NSDate date] timeIntervalSince1970];
+                    }
+                    
+                    // 🐔 抽抽乐·RPC 抓包：把庄园/抽抽乐任务类请求的真实参数（sceneCode / requestType / bizKey / taskId）记下来。
+                    // 目的：搞清楚抽抽乐页自己用的是哪个 sceneCode，以及"领取/去完成"到底调什么接口。
+                    // 抽抽乐页的任务接口和庄园主页不是同一套参数，之前一直套用庄园的 ANTFARM 导致服务端拒绝。
+                    if ([extractedOp containsString:@"antfarm"] &&
+                        [extractedOp.lowercaseString containsString:@"task"]) {
+                        [AntForestManager.sharedInstance captureManorRpcSignature:msgStr operation:extractedOp];
                     }
                 }
             }
