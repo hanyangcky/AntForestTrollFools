@@ -5998,6 +5998,14 @@ static BOOL isBrowseLikeChouchouTask(NSString *title, NSString *desc) {
 }
 
 - (void)doManorFarmTaskWithBizKey:(NSString *)bizKey {
+    [self doManorFarmTaskWithBizKey:bizKey sceneCode:nil];
+}
+
+// 带场景码版本：抽抽乐任务在派发时就要锁定 sceneCode。
+// 之前的 bug：sceneCode 在"执行时"才由 activeChouchouSceneCode 计算，
+// 而任务要等 16 秒才提交；这 16 秒里用户切到庄园页，chouchouPageActive 变 NO，
+// sceneCode 就从 ANTFARM_VILLA_TASK 掉回 ANTFARM，抽抽乐任务被当成庄园任务提交 → 一路 307 任务不存在。
+- (void)doManorFarmTaskWithBizKey:(NSString *)bizKey sceneCode:(NSString *)pinnedSceneCode {
     if (![self manorTaskPipelineEnabled] || !bizKey.length) return;
     PSDJsBridge *bridge = [self activeManorBridgeForRPC];
     if (!bridge) { [self logManorBridgeNotReady]; return; }
@@ -6005,15 +6013,19 @@ static BOOL isBrowseLikeChouchouTask(NSString *title, NSString *desc) {
     NSString *timeStamp = [NSString stringWithFormat:@"%ld", (long)(now * 1000)];
     NSString *randNum = [AntForestManager getNumberRandom:15];
     NSString *url = self.manorH5Url ?: @"https://66666674.h5app.alipay.com/www/index.html";
-    NSString *sceneCode = [self activeChouchouSceneCode];
+    NSString *sceneCode = pinnedSceneCode.length ? pinnedSceneCode : [self activeChouchouSceneCode];
     NSString *doTaskArg = [NSString stringWithFormat:@"[{\"handlerName\":\"rpc\",\"data\":{\"operationType\":\"com.alipay.antfarm.doFarmTask\",\"showError\":false,\"showLoading\":false,\"requestData\":[{\"bizKey\":\"%@\",\"requestType\":\"NORMAL\",\"sceneCode\":\"%@\",\"source\":\"H5\",\"version\":\"1.8.2302070202.46\"}],\"getResponse\":true},\"callbackId\":\"rpc_%@.%@\"}]", bizKey, sceneCode, timeStamp, randNum];
     [bridge _doFlushMessageQueue:doTaskArg url:url];
-    if (self.chouchouPageActive) {
+    if ([sceneCode containsString:@"VILLA"] || [sceneCode containsString:@"CHOUCHOU"] || [sceneCode containsString:@"DRAW"]) {
         [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：做任务请求已发出 bizKey=%@ | sceneCode=%@", bizKey, sceneCode]];
     }
 }
 
 - (void)receiveManorFarmTaskAwardWithTaskId:(NSString *)taskId title:(NSString *)title {
+    [self receiveManorFarmTaskAwardWithTaskId:taskId title:title sceneCode:nil];
+}
+
+- (void)receiveManorFarmTaskAwardWithTaskId:(NSString *)taskId title:(NSString *)title sceneCode:(NSString *)pinnedSceneCode {
     if (![self manorTaskPipelineEnabled] || !taskId.length) return;
     PSDJsBridge *bridge = [self activeManorBridgeForRPC];
     if (!bridge) { [self logManorBridgeNotReady]; return; }
@@ -6021,10 +6033,10 @@ static BOOL isBrowseLikeChouchouTask(NSString *title, NSString *desc) {
     NSString *timeStamp = [NSString stringWithFormat:@"%ld", (long)(now * 1000)];
     NSString *randNum = [AntForestManager getNumberRandom:15];
     NSString *url = self.manorH5Url ?: @"https://66666674.h5app.alipay.com/www/index.html";
-    NSString *sceneCode = [self activeChouchouSceneCode];
+    NSString *sceneCode = pinnedSceneCode.length ? pinnedSceneCode : [self activeChouchouSceneCode];
     NSString *claimArg = [NSString stringWithFormat:@"[{\"handlerName\":\"rpc\",\"data\":{\"operationType\":\"com.alipay.antfarm.receiveFarmTaskAward\",\"showError\":false,\"showLoading\":false,\"requestData\":[{\"requestType\":\"NORMAL\",\"sceneCode\":\"%@\",\"source\":\"H5\",\"taskId\":\"%@\",\"version\":\"1.8.2302070202.46\"}],\"getResponse\":true},\"callbackId\":\"rpc_%@.%@\"}]", sceneCode, taskId, timeStamp, randNum];
     [bridge _doFlushMessageQueue:claimArg url:url];
-    if (self.chouchouPageActive) {
+    if (self.chouchouPageActive || [sceneCode containsString:@"VILLA"]) {
         [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：已提交领取“%@”| sceneCode=%@", title ?: taskId, sceneCode]];
     } else {
         [self recordStage:[NSString stringWithFormat:@"蚂蚁庄园：已提交领取“%@”（任务奖励）...", title ?: taskId]];
@@ -6341,7 +6353,7 @@ static BOOL chouchouShouldSample(NSString *key) {
                         self.lastManorFoodStock = currentStock;
                         [self recordStage:[NSString stringWithFormat:@"蚂蚁庄园：发现已完成任务“%@”，正在领取 %ldg 饲料（预估容量 %ldg/%ldg）...", title, (long)award, (long)currentStock, (long)limit]];
                     }
-                    [self receiveManorFarmTaskAwardWithTaskId:taskId title:title];
+                    [self receiveManorFarmTaskAwardWithTaskId:taskId title:title sceneCode:[self activeChouchouSceneCode]];
                     if (onChouchouPage) {
                         // 双保险：RPC 领奖参数若不被服务端接受，2 秒后直接点页面上该任务的"领取"按钮，
                         // 让页面用它自己的接口去领，成功率最高。
@@ -6446,7 +6458,10 @@ static BOOL chouchouShouldSample(NSString *key) {
                         if (jumpUrl.length) {
                             silentlyPrefetchTaskUrl(jumpUrl);
                         }
-                        NSTimeInterval wait = browseLike ? 16.0 : (jumpUrl.length ? 3.0 : 0.8);
+                        // 等待时长：庄园同款任务（SHANGYEHUA_90_1）实测 doFarmTask 4 秒即翻转，
+                        // 说明 antfarm 服务端不校验"停留时长"，只校验"是否激活过"。
+                        // 所以浏览型给 6 秒（够预取页面加载并发出曝光上报），普通型给 1 秒即可，不必照搬森林寻宝的 16 秒。
+                        NSTimeInterval wait = browseLike ? 6.0 : 1.0;
                         chanceFiredCount++;
                         [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：正在完成任务“%@”（%@，链接%@，等待 %.0f 秒后提交）...",
                                            title,
@@ -6454,8 +6469,10 @@ static BOOL chouchouShouldSample(NSString *key) {
                                            jumpUrl.length ? @"已后台访问" : @"无",
                                            wait]];
                         NSString *bk = [bizKey copy];
+                        // 关键：场景码在派发时就锁定，不能等 dispatch_after 里再算（那时页面可能已切走）。
+                        NSString *pinnedScene = [self activeChouchouSceneCode];
                         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                            [self doManorFarmTaskWithBizKey:bk];
+                            [self doManorFarmTaskWithBizKey:bk sceneCode:pinnedScene];
                         });
                         // 提交后补一次较晚的拉取，避免任务完成状态还没翻转就被漏掉
                         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((wait + 8.0) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -6899,23 +6916,59 @@ static BOOL chouchouShouldSample(NSString *key) {
         // 只有这个数字变化，才说明自动做任务真的换来了抽奖机会，比猜任务名可靠得多。
         if (resData[@"drawTimes"] != nil) {
             NSInteger drawTimes = [resData[@"drawTimes"] integerValue];
-            static NSInteger lastDrawTimes = -1;
-            if (drawTimes != lastDrawTimes) {
+            // 页面上同时挂着两个抽奖机（手作暖冬 / 支付宝·金豆夺宝），回包会交替出现，
+            // 用全局单变量会导致 "13 → 0 → 13 → 0" 的假变化刷屏，也分不清是谁的次数。
+            // 这里按抽奖机 id 分别记账。
+            id actObj = resData[@"drawMachineActivity"];
+            NSString *actId = @"";
+            if ([actObj isKindOfClass:NSDictionary.class]) {
+                NSDictionary *a = actObj;
+                for (NSString *k in @[@"activityId", @"id", @"machineId", @"drawMachineId", @"activityCode", @"templateId", @"activityName", @"name", @"title"]) {
+                    id v = a[k];
+                    if ([v isKindOfClass:NSString.class] && [(NSString *)v length] && ![(NSString *)v isEqualToString:@"(null)"]) { actId = v; break; }
+                    if ([v isKindOfClass:NSNumber.class]) { actId = [v stringValue]; break; }
+                }
+            }
+            NSString *seriesKey = actId.length ? actId : @"unknown";
+            static NSMutableDictionary<NSString *, NSNumber *> *lastTimesByMachine = nil;
+            if (!lastTimesByMachine) lastTimesByMachine = [NSMutableDictionary dictionary];
+            NSNumber *prevNum = lastTimesByMachine[seriesKey];
+            if (!prevNum || [prevNum integerValue] != drawTimes) {
                 NSString *delta = @"";
-                if (lastDrawTimes >= 0 && drawTimes != lastDrawTimes) {
-                    NSInteger diff = drawTimes - lastDrawTimes;
+                if (prevNum) {
+                    NSInteger diff = drawTimes - [prevNum integerValue];
                     delta = [NSString stringWithFormat:@"（变化 %@%ld）", diff > 0 ? @"+" : @"", (long)diff];
                 }
-                lastDrawTimes = drawTimes;
-                // 抽抽乐页可能同时挂着多个抽奖机（otherDrawMachineActivityIds），
-                // 把所属活动 id 一起打出来，避免把别的活动的次数误当成本活动的机会。
-                id actObj = resData[@"drawMachineActivity"];
-                NSString *actId = @"";
-                if ([actObj isKindOfClass:NSDictionary.class]) {
-                    actId = [NSString stringWithFormat:@"%@", actObj[@"activityId"] ?: actObj[@"id"] ?: @""];
-                }
-                NSString *actPart = (actId.length && ![actId isEqualToString:@"(null)"]) ? [NSString stringWithFormat:@"（活动 %@）", actId] : @"";
+                lastTimesByMachine[seriesKey] = @(drawTimes);
+                NSString *actPart = actId.length ? [NSString stringWithFormat:@"（抽奖机 %@）", actId] : @"";
                 [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：当前可用抽奖次数 = %ld%@%@", (long)drawTimes, actPart, delta]];
+            }
+            // 每天打印一次抽奖机结构，用来确认两个活动各自的真实 id 字段（避免再把归属搞反）
+            static NSString *lastMachineDumpDate = nil;
+            NSString *todayDump = getCurrentDateString();
+            if (![lastMachineDumpDate isEqualToString:todayDump]) {
+                lastMachineDumpDate = todayDump;
+                NSMutableArray *parts = [NSMutableArray array];
+                if (actId.length) [parts addObject:[NSString stringWithFormat:@"当前=%@", actId]];
+                id others = resData[@"otherDrawMachineActivityIds"];
+                if ([others isKindOfClass:NSArray.class] && [(NSArray *)others count]) {
+                    [parts addObject:[NSString stringWithFormat:@"其他=%@", [(NSArray *)others componentsJoinedByString:@"/"]]];
+                }
+                if ([actObj isKindOfClass:NSDictionary.class]) {
+                    NSDictionary *a = actObj;
+                    NSMutableArray *kv = [NSMutableArray array];
+                    for (NSString *k in a.allKeys) {
+                        id v = a[k];
+                        if ([v isKindOfClass:NSDictionary.class] || [v isKindOfClass:NSArray.class]) continue;
+                        NSString *vs = [NSString stringWithFormat:@"%@", v];
+                        if (vs.length > 40) vs = [[vs substringToIndex:40] stringByAppendingString:@"…"];
+                        [kv addObject:[NSString stringWithFormat:@"%@=%@", k, vs]];
+                    }
+                    if (kv.count) [parts addObject:[NSString stringWithFormat:@"字段{%@}", [kv componentsJoinedByString:@","]]];
+                }
+                if (parts.count) {
+                    [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐·抽奖机结构 %@", [parts componentsJoinedByString:@" | "]]];
+                }
             }
         }
         

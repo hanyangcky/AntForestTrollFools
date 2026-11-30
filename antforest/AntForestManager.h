@@ -162,7 +162,9 @@ NS_ASSUME_NONNULL_BEGIN
 -(void)markManorPageActive:(NSString *)urlString;
 -(void)queryManorFarmTasks;
 -(void)doManorFarmTaskWithBizKey:(NSString *)bizKey;
+-(void)doManorFarmTaskWithBizKey:(NSString *)bizKey sceneCode:(NSString *)sceneCode;
 -(void)receiveManorFarmTaskAwardWithTaskId:(NSString *)taskId title:(NSString *)title;
+-(void)receiveManorFarmTaskAwardWithTaskId:(NSString *)taskId title:(NSString *)title sceneCode:(NSString *)sceneCode;
 
 -(void)queryTotalRank;
 -(void)queryRobFlag:(NSString*)uids;
