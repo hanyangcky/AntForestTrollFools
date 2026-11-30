@@ -5912,6 +5912,32 @@ static BOOL isChouchouPageURL(NSString *urlString) {
     });
 }
 
+// 从抽抽乐/庄园任务字典里取"任务跳转链接"，用于后台预取以满足服务端激活校验。
+// 森林寻宝的浏览类任务就是这么做的：先真实访问 jumpUrl，停留够时长，再提交完成。
+- (NSString *)chouchouJumpUrlFromTask:(NSDictionary *)task {
+    if (![task isKindOfClass:NSDictionary.class]) return nil;
+    NSArray *keys = @[@"jumpUrl", @"taskJumpUrl", @"targetUrl", @"h5Url", @"actionUrl", @"schema", @"jumpScheme", @"url"];
+    NSMutableArray *containers = [NSMutableArray arrayWithObject:task];
+    for (NSString *ck in @[@"extendInfo", @"bizInfo", @"taskBaseInfo", @"extInfo", @"taskExtInfo", @"taskDetail"]) {
+        id c = task[ck];
+        if ([c isKindOfClass:NSDictionary.class]) [containers addObject:c];
+    }
+    for (NSDictionary *c in containers) {
+        for (NSString *k in keys) {
+            id v = c[k];
+            if ([v isKindOfClass:NSString.class] && [(NSString *)v length] > 4) return v;
+        }
+    }
+    return nil;
+}
+
+// 是否为"需要浏览/停留"的导流型任务（这类任务服务端会校验真实停留时长）
+static BOOL isBrowseLikeChouchouTask(NSString *title, NSString *desc) {
+    NSString *t = [NSString stringWithFormat:@"%@ %@", title ?: @"", desc ?: @""];
+    return [t containsString:@"浏览"] || [t containsString:@"逛"] || [t containsString:@"观看"] ||
+           [t containsString:@"看视频"] || [t containsString:@"停留"] || [t containsString:@"秒"];
+}
+
 - (void)queryManorFarmTasks {
     if (!isWithinTaskActiveHours()) return;
     if (![self manorTaskPipelineEnabled]) return;
@@ -6337,15 +6363,40 @@ static BOOL chouchouShouldSample(NSString *key) {
                 }
                 if (shouldFire) {
                     if (onChouchouPage) ccTodo++;
-                    if (isChanceTask) {
+                    if (onChouchouPage) {
+                        // 抽抽乐任务服务端会校验"真实浏览"，不能只发一个 doFarmTask 就完事。
+                        // 照抄原插件做森林寻宝浏览任务的做法：先后台真实访问任务链接，停留够时长，再提交完成。
+                        NSString *jumpUrl = [self chouchouJumpUrlFromTask:task];
+                        BOOL browseLike = isBrowseLikeChouchouTask(title, desc);
+                        if (jumpUrl.length) {
+                            silentlyPrefetchTaskUrl(jumpUrl);
+                        }
+                        NSTimeInterval wait = browseLike ? 16.0 : (jumpUrl.length ? 3.0 : 0.8);
                         chanceFiredCount++;
-                        [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：正在完成任务“%@”以累积抽奖机会...", title]];
+                        [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：正在完成任务“%@”（%@，链接%@，等待 %.0f 秒后提交）...",
+                                           title,
+                                           browseLike ? @"浏览型" : @"普通型",
+                                           jumpUrl.length ? @"已后台访问" : @"无",
+                                           wait]];
+                        NSString *bk = [bizKey copy];
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                            [self doManorFarmTaskWithBizKey:bk];
+                        });
+                        // 提交后补一次较晚的拉取，避免任务完成状态还没翻转就被漏掉
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((wait + 8.0) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                            [self queryManorFarmTasks];
+                        });
                     } else {
-                        [self recordStage:[NSString stringWithFormat:@"蚂蚁庄园：正在完成浏览任务“%@”...", title]];
+                        if (isChanceTask) {
+                            chanceFiredCount++;
+                            [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：正在完成任务“%@”以累积抽奖机会...", title]];
+                        } else {
+                            [self recordStage:[NSString stringWithFormat:@"蚂蚁庄园：正在完成浏览任务“%@”...", title]];
+                        }
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(taskDelayIndex * 350 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                            [self doManorFarmTaskWithBizKey:bizKey];
+                        });
                     }
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(taskDelayIndex * 350 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
-                        [self doManorFarmTaskWithBizKey:bizKey];
-                    });
                     taskDelayIndex++;
                 }
             }
