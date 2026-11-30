@@ -5881,6 +5881,37 @@ static BOOL isChouchouPageURL(NSString *urlString) {
     [self recordStage:[NSString stringWithFormat:@"蚂蚁庄园：Bridge 未就绪或已离开庄园/抽抽乐页面，本轮不发 RPC（当前页面：%@）", page]];
 }
 
+// 当前应使用的任务场景码。
+// 抽抽乐：真机验证 ANTFARM_VILLA_TASK 拉回来的正好是抽抽乐那 7~9 个任务（其余场景码返回的是庄园全量任务或空）。
+// 庄园：继续用 ANTFARM。
+- (NSString *)activeChouchouSceneCode {
+    if (!self.chouchouPageActive) return @"ANTFARM";
+    if (self.chouchouSceneCode.length) return self.chouchouSceneCode;
+    return @"ANTFARM_VILLA_TASK";
+}
+
+// 抽抽乐"领取"按钮兜底点击。
+// 页面自己知道该调哪个接口、带什么参数（我们的 RPC 猜测已被服务端拒绝），所以直接点它的"领取"按钮最稳。
+// 严格只点文字恰好等于"领取"的元素，并且要求其上级容器里包含该任务标题，绝不触碰"立即抽奖"。
+- (void)clickChouchouClaimButtonForTitle:(NSString *)title delay:(NSTimeInterval)delay {
+    if (!self.chouchouPageActive || !title.length) return;
+    NSString *safe = [title stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"];
+    safe = [safe stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
+    NSString *js = [NSString stringWithFormat:
+        @"(()=>{try{"
+         "var title=\"%@\";"
+         "var nodes=Array.from(document.querySelectorAll('button,div,span,a,[role=\"button\"]'));"
+         "var btns=nodes.filter(function(el){var t=(el.innerText||el.textContent||'').trim();return t==='领取'&&el.children.length===0;});"
+         "for(var i=0;i<btns.length;i++){var b=btns[i];var p=b;"
+         "for(var k=0;k<8&&p;k++){var pt=(p.innerText||'');"
+         "if(pt.indexOf(title)>=0){try{b.click();}catch(e){}return 'clicked';}"
+         "p=p.parentElement;}}"
+         "return 'notfound';}catch(e){return 'err';}})();", safe];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self executeManorScriptOnWebView:js];
+    });
+}
+
 - (void)queryManorFarmTasks {
     if (!isWithinTaskActiveHours()) return;
     if (![self manorTaskPipelineEnabled]) return;
@@ -5892,7 +5923,7 @@ static BOOL isChouchouPageURL(NSString *urlString) {
     NSString *url = self.manorH5Url ?: @"https://66666674.h5app.alipay.com/www/index.html";
     // 抽抽乐页用页面自己那套 sceneCode（抓包得到的），庄园页继续用 ANTFARM。
     // 之前一律用 ANTFARM 去操作抽抽乐任务，服务端直接拒绝（回包只有 success/error/errorMessage）。
-    NSString *sceneCode = (self.chouchouPageActive && self.chouchouSceneCode.length) ? self.chouchouSceneCode : @"ANTFARM";
+    NSString *sceneCode = [self activeChouchouSceneCode];
     NSString *taskArg = [NSString stringWithFormat:@"[{\"handlerName\":\"rpc\",\"data\":{\"operationType\":\"com.alipay.antfarm.listFarmTask\",\"showError\":false,\"showLoading\":false,\"requestData\":[{\"requestType\":\"NORMAL\",\"sceneCode\":\"%@\",\"source\":\"H5\",\"version\":\"1.8.2302070202.46\"}],\"getResponse\":true},\"callbackId\":\"rpc_%@.%@\"}]", sceneCode, timeStamp, randNum];
     [bridge _doFlushMessageQueue:taskArg url:url];
 }
@@ -5905,7 +5936,7 @@ static BOOL isChouchouPageURL(NSString *urlString) {
     NSString *timeStamp = [NSString stringWithFormat:@"%ld", (long)(now * 1000)];
     NSString *randNum = [AntForestManager getNumberRandom:15];
     NSString *url = self.manorH5Url ?: @"https://66666674.h5app.alipay.com/www/index.html";
-    NSString *sceneCode = (self.chouchouPageActive && self.chouchouSceneCode.length) ? self.chouchouSceneCode : @"ANTFARM";
+    NSString *sceneCode = [self activeChouchouSceneCode];
     NSString *doTaskArg = [NSString stringWithFormat:@"[{\"handlerName\":\"rpc\",\"data\":{\"operationType\":\"com.alipay.antfarm.doFarmTask\",\"showError\":false,\"showLoading\":false,\"requestData\":[{\"bizKey\":\"%@\",\"requestType\":\"NORMAL\",\"sceneCode\":\"%@\",\"source\":\"H5\",\"version\":\"1.8.2302070202.46\"}],\"getResponse\":true},\"callbackId\":\"rpc_%@.%@\"}]", bizKey, sceneCode, timeStamp, randNum];
     [bridge _doFlushMessageQueue:doTaskArg url:url];
     if (self.chouchouPageActive) {
@@ -5921,7 +5952,7 @@ static BOOL isChouchouPageURL(NSString *urlString) {
     NSString *timeStamp = [NSString stringWithFormat:@"%ld", (long)(now * 1000)];
     NSString *randNum = [AntForestManager getNumberRandom:15];
     NSString *url = self.manorH5Url ?: @"https://66666674.h5app.alipay.com/www/index.html";
-    NSString *sceneCode = (self.chouchouPageActive && self.chouchouSceneCode.length) ? self.chouchouSceneCode : @"ANTFARM";
+    NSString *sceneCode = [self activeChouchouSceneCode];
     NSString *claimArg = [NSString stringWithFormat:@"[{\"handlerName\":\"rpc\",\"data\":{\"operationType\":\"com.alipay.antfarm.receiveFarmTaskAward\",\"showError\":false,\"showLoading\":false,\"requestData\":[{\"requestType\":\"NORMAL\",\"sceneCode\":\"%@\",\"source\":\"H5\",\"taskId\":\"%@\",\"version\":\"1.8.2302070202.46\"}],\"getResponse\":true},\"callbackId\":\"rpc_%@.%@\"}]", sceneCode, taskId, timeStamp, randNum];
     [bridge _doFlushMessageQueue:claimArg url:url];
     if (self.chouchouPageActive) {
@@ -6063,13 +6094,9 @@ static BOOL chouchouShouldSample(NSString *key) {
     NSRange dot = [op rangeOfString:@"." options:NSBackwardsSearch];
     if (dot.location != NSNotFound) shortOp = [op substringFromIndex:dot.location + 1];
 
-    // 自动采纳抽抽乐专属场景码：页面拉任务用的 sceneCode 一定不是庄园主页那个 ANTFARM
-    if ([shortOp containsString:@"listFarmTask"] && scene.length && ![scene isEqualToString:@"ANTFARM"]) {
-        if (![self.chouchouSceneCode isEqualToString:scene]) {
-            self.chouchouSceneCode = scene;
-            [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：已识别抽抽乐专属 sceneCode=%@（页面真实请求），后续任务请求改用它", scene]];
-        }
-    }
+    // 注意：不要在这里"看到非 ANTFARM 场景码就采纳"。
+    // 抓包同样会看到插件自己发的探测请求，之前就是这样把场景码一路覆盖成了 ANTFARM_VILLA_TASK/DRAW 等，
+    // 造成场景码来回抖动。正确做法是：默认用已验证的 ANTFARM_VILLA_TASK，探测结果只在探测回包里判断。
 
     if (seen.count > 60) return;
     NSString *key = [NSString stringWithFormat:@"%@|%@|%@|%@|%@", shortOp, scene ?: @"", reqType ?: @"", bizKey ?: @"", taskId ?: @""];
@@ -6235,6 +6262,11 @@ static BOOL chouchouShouldSample(NSString *key) {
                         [self recordStage:[NSString stringWithFormat:@"蚂蚁庄园：发现已完成任务“%@”，正在领取 %ldg 饲料（预估容量 %ldg/%ldg）...", title, (long)award, (long)currentStock, (long)limit]];
                     }
                     [self receiveManorFarmTaskAwardWithTaskId:taskId title:title];
+                    if (onChouchouPage) {
+                        // 双保险：RPC 领奖参数若不被服务端接受，2 秒后直接点页面上该任务的"领取"按钮，
+                        // 让页面用它自己的接口去领，成功率最高。
+                        [self clickChouchouClaimButtonForTitle:title delay:2.0];
+                    }
                 }
             }
             continue;
@@ -6745,7 +6777,15 @@ static BOOL chouchouShouldSample(NSString *key) {
                     delta = [NSString stringWithFormat:@"（变化 %@%ld）", diff > 0 ? @"+" : @"", (long)diff];
                 }
                 lastDrawTimes = drawTimes;
-                [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：当前可用抽奖次数 = %ld%@", (long)drawTimes, delta]];
+                // 抽抽乐页可能同时挂着多个抽奖机（otherDrawMachineActivityIds），
+                // 把所属活动 id 一起打出来，避免把别的活动的次数误当成本活动的机会。
+                id actObj = resData[@"drawMachineActivity"];
+                NSString *actId = @"";
+                if ([actObj isKindOfClass:NSDictionary.class]) {
+                    actId = [NSString stringWithFormat:@"%@", actObj[@"activityId"] ?: actObj[@"id"] ?: @""];
+                }
+                NSString *actPart = (actId.length && ![actId isEqualToString:@"(null)"]) ? [NSString stringWithFormat:@"（活动 %@）", actId] : @"";
+                [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：当前可用抽奖次数 = %ld%@%@", (long)drawTimes, actPart, delta]];
             }
         }
         
@@ -6768,19 +6808,21 @@ static BOOL chouchouShouldSample(NSString *key) {
                 // 这是之前"发了请求但任务没完成、机会没到账"的直接原因，必须把原因打出来。
                 static NSTimeInterval lastShapeLog = 0;
                 NSTimeInterval nowTs = [[NSDate date] timeIntervalSince1970];
-                if (nowTs - lastShapeLog > 15) {
+                if (nowTs - lastShapeLog > 3) {
                     lastShapeLog = nowTs;
-                    id errObj = resData[@"error"] ?: resData[@"errorMessage"] ?: resData[@"memo"];
-                    NSString *errText = errObj ? [NSString stringWithFormat:@"%@", errObj] : @"";
-                    BOOL hasErrField = (resData[@"errorMessage"] != nil || resData[@"error"] != nil);
-                    BOOL successFalse = ([resData[@"success"] respondsToSelector:@selector(boolValue)] && ![resData[@"success"] boolValue]);
+                    // 关键诊断：把 success / resultCode / memo / error / errorMessage 原样打出来，
+                    // 才知道做任务和领奖到底是被拒绝，还是服务端认为条件未满足。
+                    NSString *success = [NSString stringWithFormat:@"%@", resData[@"success"] ?: @"-"];
+                    NSString *resultCode = [NSString stringWithFormat:@"%@", resData[@"resultCode"] ?: @"-"];
+                    NSString *memo = [NSString stringWithFormat:@"%@", resData[@"memo"] ?: @"-"];
+                    NSString *err = [NSString stringWithFormat:@"%@", resData[@"errorMessage"] ?: (resData[@"error"] ?: @"-")];
                     NSArray *keys = resData.allKeys;
-                    NSString *keyPreview = keys.count > 12 ? [[keys subarrayWithRange:NSMakeRange(0, 12)] componentsJoinedByString:@","] : [keys componentsJoinedByString:@","];
-                    if (hasErrField || successFalse) {
-                        [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：请求被服务端拒绝 → %@（字段=%@）", errText.length ? errText : @"(空)", keyPreview]];
-                    } else {
-                        [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：收到回包但无任务列表，字段=%@", keyPreview]];
-                    }
+                    NSString *keyPreview = keys.count > 8 ? [[keys subarrayWithRange:NSMakeRange(0, 8)] componentsJoinedByString:@","] : [keys componentsJoinedByString:@","];
+                    BOOL failed = ([success isEqualToString:@"0"] || ![err isEqualToString:@"-"] ||
+                                   (![resultCode isEqualToString:@"-"] && ![resultCode isEqualToString:@"0"] && ![resultCode isEqualToString:@"(null)"]));
+                    [self recordStage:[NSString stringWithFormat:@"%@ success=%@ | resultCode=%@ | memo=%@ | error=%@ | 字段=%@",
+                                       failed ? @"🐔 抽抽乐：请求可能被拒绝 →" : @"🐔 抽抽乐：回包",
+                                       success, resultCode, memo, err, keyPreview]];
                 }
             }
             return;

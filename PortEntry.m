@@ -1964,7 +1964,7 @@ static void installEarnEnergyCollector(id controller) {
 
     [self.view addSubview:grabber];
     UILabel *versionLabel = [[UILabel alloc] init];
-    versionLabel.text = @"当前版本：v3.3.6-chouche（抽抽乐自动任务版）";
+    versionLabel.text = @"当前版本：v3.3.7-chouche（抽抽乐自动任务版）";
     versionLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
     versionLabel.textColor = [UIColor systemGray2Color];
     versionLabel.textAlignment = NSTextAlignmentCenter;
@@ -2840,8 +2840,7 @@ static void portViewDidAppear(id self, SEL _cmd, BOOL animated) {
                 [manager queryManorFarmTasks];
             });
         }
-        // 抽抽乐任务用的是页面自己那套 sceneCode，未知时主动探测一次（知道后不再探测）
-        [manager probeChouchouSceneCodes];
+        // 抽抽乐任务场景码已确认（ANTFARM_VILLA_TASK），不再发探测请求，避免多余 RPC 与日志噪音
     }
     addLogButton(self, revealLeaf);
 }
