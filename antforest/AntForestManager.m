@@ -6537,6 +6537,33 @@ static BOOL villaTaskIsGame(NSDictionary *task) {
     return NO;
 }
 
+// 进度型任务（desc 里带 "已攒(0/3000)" 这类 x/y 进度）：进度没满时上报 finishTask 服务端必然拒绝，
+// 只会白白烧掉尝试次数并刷日志，直接跳过由用户自己完成。
+// 真机样本：202611zanjindou_3000「去领3000金豆」desc="今日在金豆夺宝领3000金豆，可得1次机会，已攒(0/3000)"
+static BOOL villaTaskProgressIncomplete(NSDictionary *task) {
+    if (![task isKindOfClass:NSDictionary.class]) return NO;
+    NSMutableString *blob = [NSMutableString string];
+    for (NSString *k in @[@"desc", @"title", @"btnText"]) {
+        id v = task[k];
+        if ([v isKindOfClass:NSString.class]) [blob appendFormat:@" %@", v];
+    }
+    if (!blob.length) return NO;
+    BOOL progressWorded = ([blob containsString:@"已攒"] || [blob containsString:@"还差"] ||
+                           [blob containsString:@"进度"] || [blob containsString:@"收集"] ||
+                           [blob containsString:@"已完成"]);
+    if (!progressWorded) return NO;
+    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"(\\d+)\\s*/\\s*(\\d+)" options:0 error:NULL];
+    if (!re) return NO;
+    NSArray<NSTextCheckingResult *> *ms = [re matchesInString:blob options:0 range:NSMakeRange(0, blob.length)];
+    for (NSTextCheckingResult *m in ms) {
+        if (m.numberOfRanges < 3) continue;
+        NSInteger cur = [[blob substringWithRange:[m rangeAtIndex:1]] integerValue];
+        NSInteger total = [[blob substringWithRange:[m rangeAtIndex:2]] integerValue];
+        if (total > 0 && cur < total) return YES;
+    }
+    return NO;
+}
+
 - (void)queryVillaTasksWithTaskSceneCode:(NSString *)taskSceneCode {
     if (self.enableObserveOnly) return;
     if (!taskSceneCode.length) return;
@@ -7004,6 +7031,14 @@ static BOOL chouchouShouldSample(NSString *key) {
                             }
                             id canDo = task[@"canDoTask"];
                             if ([canDo isKindOfClass:NSNumber.class] && ![canDo boolValue]) continue;
+                            // 进度未达标的（"已攒(0/3000)"）不做：服务端不会认，纯属无效请求
+                            if (villaTaskProgressIncomplete(task)) {
+                                ccSafetySkipped++;
+                                if (ccTodo <= 3) {
+                                    [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：任务“%@”进度未满（%@），跳过", title, task[@"desc"] ?: @"-"]];
+                                }
+                                continue;
+                            }
                             NSString *villaJump = [self chouchouJumpUrlFromTask:task];
                             if (![villaJump isKindOfClass:NSString.class] || !villaJump.length) {
                                 id tu = task[@"targetUrl"];
