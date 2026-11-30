@@ -1624,10 +1624,13 @@ static void installEarnEnergyCollector(id controller) {
     UIButton *chouchouTasks = [self settingsButtonWithTitle:@"庄园抽抽乐" detail:@"进入抽抽乐自动做抽抽乐任务、领取抽奖机会；庄园饲料任务与游戏/捐赠类任务自动跳过（不自动抽奖）" icon:@"sparkles" action:nil];
     UISwitch *chouchouTasksSwitch = [[UISwitch alloc] init]; chouchouTasksSwitch.on = AntForestManager.sharedInstance.enableAutoChouchou; chouchouTasksSwitch.translatesAutoresizingMaskIntoConstraints = NO; [chouchouTasksSwitch addTarget:self action:@selector(toggleAutoChouchou:) forControlEvents:UIControlEventValueChanged]; [chouchouTasks addSubview:chouchouTasksSwitch];
     
+    UIButton *observeOnly = [self settingsButtonWithTitle:@"观察模式（只记日志）" detail:@"打开后插件完全不操作：不发 RPC、不点按钮、不拉任务，只把页面自己发出的每个任务请求和回包原始记录下来。用于手动做一遍任务、把真实接口抓出来" icon:@"eye" action:nil];
+    UISwitch *observeOnlySwitch = [[UISwitch alloc] init]; observeOnlySwitch.on = AntForestManager.sharedInstance.enableObserveOnly; observeOnlySwitch.translatesAutoresizingMaskIntoConstraints = NO; [observeOnlySwitch addTarget:self action:@selector(toggleObserveOnly:) forControlEvents:UIControlEventValueChanged]; [observeOnly addSubview:observeOnlySwitch];
+
     UIButton *patrolNew = [self settingsButtonWithTitle:@"新版保护地（大富翁）" detail:@"手动进入保护地后自动完成更多巡护步数任务" icon:@"dice.fill" action:nil];
     UISwitch *patrolNewSwitch = [[UISwitch alloc] init]; patrolNewSwitch.on = AntForestManager.sharedInstance.enableAutoPatrolNew; patrolNewSwitch.translatesAutoresizingMaskIntoConstraints = NO; [patrolNewSwitch addTarget:self action:@selector(toggleAutoPatrolNew:) forControlEvents:UIControlEventValueChanged]; [patrolNew addSubview:patrolNewSwitch];
     
-    [contentView addSubview:schedule]; [contentView addSubview:step]; [contentView addSubview:water]; [contentView addSubview:revive]; [contentView addSubview:earn]; [contentView addSubview:ocean]; [contentView addSubview:oceanTasks]; [contentView addSubview:reward]; [contentView addSubview:aiFish]; [contentView addSubview:farmTasks]; [contentView addSubview:manorTasks]; [contentView addSubview:chouchouTasks]; [contentView addSubview:patrolNew];
+    [contentView addSubview:schedule]; [contentView addSubview:step]; [contentView addSubview:water]; [contentView addSubview:revive]; [contentView addSubview:earn]; [contentView addSubview:ocean]; [contentView addSubview:oceanTasks]; [contentView addSubview:reward]; [contentView addSubview:aiFish]; [contentView addSubview:farmTasks]; [contentView addSubview:manorTasks]; [contentView addSubview:chouchouTasks]; [contentView addSubview:observeOnly]; [contentView addSubview:patrolNew];
     [NSLayoutConstraint activateConstraints:@[
         [contentView.topAnchor constraintEqualToAnchor:scrollView.contentLayoutGuide.topAnchor],
         [contentView.leadingAnchor constraintEqualToAnchor:scrollView.contentLayoutGuide.leadingAnchor],
@@ -1654,7 +1657,8 @@ static void installEarnEnergyCollector(id controller) {
         [farmTasks.topAnchor constraintEqualToAnchor:aiFish.bottomAnchor constant:12], [farmTasks.leadingAnchor constraintEqualToAnchor:schedule.leadingAnchor], [farmTasks.trailingAnchor constraintEqualToAnchor:schedule.trailingAnchor], [farmTasks.heightAnchor constraintEqualToConstant:70],
         [manorTasks.topAnchor constraintEqualToAnchor:farmTasks.bottomAnchor constant:12], [manorTasks.leadingAnchor constraintEqualToAnchor:schedule.leadingAnchor], [manorTasks.trailingAnchor constraintEqualToAnchor:schedule.trailingAnchor], [manorTasks.heightAnchor constraintEqualToConstant:70],
         [chouchouTasks.topAnchor constraintEqualToAnchor:manorTasks.bottomAnchor constant:12], [chouchouTasks.leadingAnchor constraintEqualToAnchor:schedule.leadingAnchor], [chouchouTasks.trailingAnchor constraintEqualToAnchor:schedule.trailingAnchor], [chouchouTasks.heightAnchor constraintEqualToConstant:70],
-        [patrolNew.topAnchor constraintEqualToAnchor:chouchouTasks.bottomAnchor constant:12], [patrolNew.leadingAnchor constraintEqualToAnchor:schedule.leadingAnchor], [patrolNew.trailingAnchor constraintEqualToAnchor:schedule.trailingAnchor], [patrolNew.heightAnchor constraintEqualToConstant:70],
+        [observeOnly.topAnchor constraintEqualToAnchor:chouchouTasks.bottomAnchor constant:12], [observeOnly.leadingAnchor constraintEqualToAnchor:schedule.leadingAnchor], [observeOnly.trailingAnchor constraintEqualToAnchor:schedule.trailingAnchor], [observeOnly.heightAnchor constraintEqualToConstant:70],
+        [patrolNew.topAnchor constraintEqualToAnchor:observeOnly.bottomAnchor constant:12], [patrolNew.leadingAnchor constraintEqualToAnchor:schedule.leadingAnchor], [patrolNew.trailingAnchor constraintEqualToAnchor:schedule.trailingAnchor], [patrolNew.heightAnchor constraintEqualToConstant:70],
         [patrolNew.bottomAnchor constraintEqualToAnchor:contentView.bottomAnchor constant:-24],
         
         [reviveSwitch.trailingAnchor constraintEqualToAnchor:revive.trailingAnchor constant:-18], [reviveSwitch.centerYAnchor constraintEqualToAnchor:revive.centerYAnchor],
@@ -1666,6 +1670,7 @@ static void installEarnEnergyCollector(id controller) {
         [farmTasksSwitch.trailingAnchor constraintEqualToAnchor:farmTasks.trailingAnchor constant:-18], [farmTasksSwitch.centerYAnchor constraintEqualToAnchor:farmTasks.centerYAnchor],
         [manorTasksSwitch.trailingAnchor constraintEqualToAnchor:manorTasks.trailingAnchor constant:-18], [manorTasksSwitch.centerYAnchor constraintEqualToAnchor:manorTasks.centerYAnchor],
         [chouchouTasksSwitch.trailingAnchor constraintEqualToAnchor:chouchouTasks.trailingAnchor constant:-18], [chouchouTasksSwitch.centerYAnchor constraintEqualToAnchor:chouchouTasks.centerYAnchor],
+        [observeOnlySwitch.trailingAnchor constraintEqualToAnchor:observeOnly.trailingAnchor constant:-18], [observeOnlySwitch.centerYAnchor constraintEqualToAnchor:observeOnly.centerYAnchor],
         [patrolNewSwitch.trailingAnchor constraintEqualToAnchor:patrolNew.trailingAnchor constant:-18], [patrolNewSwitch.centerYAnchor constraintEqualToAnchor:patrolNew.centerYAnchor],
     ]];
 }
@@ -1779,6 +1784,16 @@ static void installEarnEnergyCollector(id controller) {
 - (void)toggleAutoAIFish:(UISwitch *)sender { AntForestManager.sharedInstance.enableAutoAIFish = sender.on; [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"enableAutoAIFish"]; [AntForestManager.sharedInstance recordStage:[NSString stringWithFormat:@"AI摸鱼 · 功能已%@", sender.on ? @"开启" : @"关闭"]]; }
 - (void)toggleAutoFarmTasks:(UISwitch *)sender { AntForestManager.sharedInstance.enableAutoFarmTasks = sender.on; [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"enableAutoFarmTasks"]; [AntForestManager.sharedInstance recordStage:[NSString stringWithFormat:@"芭芭农场 · 做任务集肥料已%@", sender.on ? @"开启" : @"关闭"]]; }
 - (void)toggleAutoManor:(UISwitch *)sender { AntForestManager.sharedInstance.enableAutoManor = sender.on; [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"enableAutoManor"]; [AntForestManager.sharedInstance recordStage:[NSString stringWithFormat:@"蚂蚁庄园 · 功能已%@", sender.on ? @"开启" : @"关闭"]]; }
+- (void)toggleObserveOnly:(UISwitch *)sender {
+    AntForestManager.sharedInstance.enableObserveOnly = sender.on;
+    [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"enableObserveOnly"];
+    if (sender.on) {
+        [AntForestManager.sharedInstance recordStage:@"观察模式 · 已开启：插件停止一切主动操作，只记录页面自己发出的任务请求与回包。请手动把任务做一遍（杂货铺、金豆签到、森林寻宝等），完成后导出日志。"];
+    } else {
+        [AntForestManager.sharedInstance recordStage:@"观察模式 · 已关闭：恢复自动操作"];
+    }
+}
+
 - (void)toggleAutoChouchou:(UISwitch *)sender { AntForestManager.sharedInstance.enableAutoChouchou = sender.on; [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"enableAutoChouchou"]; [AntForestManager.sharedInstance recordStage:[NSString stringWithFormat:@"庄园抽抽乐 · 自动做任务已%@（%@）", sender.on ? @"开启" : @"关闭", sender.on ? @"进页面自动做任务并领机会，游戏/捐赠任务跳过" : @"不再自动做任务"]]; }
 - (void)toggleAutoPatrolNew:(UISwitch *)sender { AntForestManager.sharedInstance.enableAutoPatrolNew = sender.on; [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"enableAutoPatrolNew"]; [AntForestManager.sharedInstance recordStage:[NSString stringWithFormat:@"新版保护地（大富翁） · 功能已%@", sender.on ? @"开启" : @"关闭"]]; }
 - (void)close {
@@ -1964,7 +1979,7 @@ static void installEarnEnergyCollector(id controller) {
 
     [self.view addSubview:grabber];
     UILabel *versionLabel = [[UILabel alloc] init];
-    versionLabel.text = @"当前版本：v3.3.13-chouche（抽抽乐自动任务版）";
+    versionLabel.text = @"当前版本：v3.3.14-chouche（抽抽乐自动任务版）";
     versionLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
     versionLabel.textColor = [UIColor systemGray2Color];
     versionLabel.textAlignment = NSTextAlignmentCenter;
@@ -2533,6 +2548,7 @@ static void initializeManager(void) {
     manager.enableAutoFarmTasks = [defaults objectForKey:@"enableAutoFarmTasks"] ? [defaults boolForKey:@"enableAutoFarmTasks"] : YES;
     manager.enableAutoManor = [defaults objectForKey:@"enableAutoManor"] ? [defaults boolForKey:@"enableAutoManor"] : YES;
     manager.enableAutoChouchou = [defaults objectForKey:@"enableAutoChouchou"] ? [defaults boolForKey:@"enableAutoChouchou"] : YES;
+    manager.enableObserveOnly = [defaults boolForKey:@"enableObserveOnly"];
     manager.enableAutoPatrol = NO;
     manager.enableAutoPatrolNew = [defaults objectForKey:@"enableAutoPatrolNew"] ? [defaults boolForKey:@"enableAutoPatrolNew"] : YES;
     manager.enableBackgroundLoop = [defaults objectForKey:@"enableBackgroundLoop"] ? [defaults boolForKey:@"enableBackgroundLoop"] : YES;
@@ -3037,6 +3053,8 @@ static void portDoFlushMessageQueue(id self, SEL _cmd, id msg, id url) {
                     if (looksManorVillaRpc) {
                         [AntForestManager.sharedInstance captureManorRpcSignature:msgStr operation:extractedOp];
                     }
+                    // 观察模式：无条件记录页面自发的任务类请求（不受上面关键字限制，由 manager 内部过滤）
+                    [AntForestManager.sharedInstance observeRpcRequest:msgStr operation:extractedOp];
                 }
             }
             
@@ -3143,6 +3161,8 @@ static id portTransformResponseData(id self, SEL _cmd, id value) {
     }
 
     AntForestManager *manager = [AntForestManager sharedInstance];
+    // 观察模式：把回包和之前记录的请求按 callbackId/responseId 配对，输出"哪个请求 → 什么结果"
+    [manager observeRpcResponse:value];
     NSDictionary *dict = [value isKindOfClass:NSDictionary.class] ? value : nil;
     NSDictionary *resData = [dict[@"resData"] isKindOfClass:NSDictionary.class] ? dict[@"resData"] : nil;
 

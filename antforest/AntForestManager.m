@@ -5484,6 +5484,7 @@ static NSInteger extractTaskBrowseSeconds(NSDictionary *baseInfo, NSDictionary *
 }
 
 - (void)executeManorScriptOnWebView:(NSString *)js {
+    if (self.enableObserveOnly) return; // 观察模式：不注入任何 JS（含点击/确认兑换）
     if (!js.length) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         NSSet *targets = [self manorScriptTargets];
@@ -6098,6 +6099,108 @@ static BOOL isBrowseLikeChouchouTask(NSString *title, NSString *desc) {
            [t containsString:@"看视频"] || [t containsString:@"停留"] || [t containsString:@"秒"];
 }
 
+#pragma mark - 观察模式（只记日志，不做任何主动操作）
+
+// 说明：之前所有结论都建立在"猜接口"上（doFarmTask / applyFarmTask），
+// 因为抓包过滤器把 villa 的真正接口挡在外面，日志里从来没有页面自己发出的"做任务"请求。
+// 观察模式的目的是：停掉一切主动动作，让页面在用户手动操作下把真实请求全部发出来，再据此实现。
+static NSMutableDictionary<NSString *, NSDictionary *> *gObservedReqMap = nil;
+static NSInteger gObservedReqCount = 0;
+static NSInteger gObservedRespCount = 0;
+
+- (void)observeRpcRequest:(NSString *)msgStr operation:(NSString *)op {
+    if (!self.enableObserveOnly) return;
+    if (!msgStr.length || !op.length) return;
+    NSString *lower = op.lowercaseString;
+    BOOL interesting = [lower containsString:@"task"] || [lower containsString:@"vill"] ||
+                       [lower containsString:@"farm"] || [lower containsString:@"chou"] ||
+                       [lower containsString:@"jindou"] || [lower containsString:@"draw"] ||
+                       [lower containsString:@"prize"] || [lower containsString:@"antiep"] ||
+                       [lower containsString:@"exchange"] || [lower containsString:@"lotter"];
+    if (!interesting) return;
+
+    if (!gObservedReqMap) gObservedReqMap = [NSMutableDictionary dictionary];
+    if (gObservedReqMap.count > 800) [gObservedReqMap removeAllObjects]; // 防止长时间运行无限增长
+
+    NSString *scene  = [self afFirstRegexGroupIn:msgStr pattern:@"\"sceneCode\"\\s*:\\s*\"([^\"]+)\""];
+    NSString *bizKey = [self afFirstRegexGroupIn:msgStr pattern:@"\"bizKey\"\\s*:\\s*\"([^\"]+)\""];
+    NSString *taskId = [self afFirstRegexGroupIn:msgStr pattern:@"\"taskId\"\\s*:\\s*\"([^\"]+)\""];
+    NSString *cbId   = [self afFirstRegexGroupIn:msgStr pattern:@"\"callbackId\"\\s*:\\s*\"([^\"]+)\""];
+    NSString *taskType = [self afFirstRegexGroupIn:msgStr pattern:@"\"taskType\"\\s*:\\s*\"([^\"]+)\""];
+    NSString *rd = [self afFirstRegexGroupIn:msgStr pattern:@"\"requestData\"\\s*:\\s*(\\[[^\\]]*\\])"];
+    if (rd.length > 400) rd = [[rd substringToIndex:400] stringByAppendingString:@"…"];
+
+    if (cbId.length) {
+        gObservedReqMap[cbId] = @{@"op": op,
+                                  @"scene": scene ?: @"",
+                                  @"bizKey": bizKey ?: @"",
+                                  @"taskId": taskId ?: @""};
+    }
+    if (gObservedReqCount >= 500) return;
+    gObservedReqCount++;
+
+    // 只打操作名最后一段，日志短一点
+    NSString *shortOp = op;
+    NSRange dot = [op rangeOfString:@"." options:NSBackwardsSearch];
+    if (dot.location != NSNotFound) shortOp = [op substringFromIndex:dot.location + 1];
+
+    [self recordStage:[NSString stringWithFormat:@"🔍 观测·请求#%ld %@ | scene=%@ | bizKey=%@ | taskId=%@ | taskType=%@ | 参数=%@",
+                       (long)gObservedReqCount,
+                       shortOp,
+                       scene.length ? scene : @"-",
+                       bizKey.length ? bizKey : @"-",
+                       taskId.length ? taskId : @"-",
+                       taskType.length ? taskType : @"-",
+                       rd.length ? rd : @"-"]];
+}
+
+- (void)observeRpcResponse:(id)value {
+    if (!self.enableObserveOnly) return;
+    if (![value isKindOfClass:NSDictionary.class]) return;
+    NSDictionary *dict = value;
+    NSDictionary *resData = [dict[@"resData"] isKindOfClass:NSDictionary.class] ? dict[@"resData"] : dict;
+
+    NSString *respId = nil;
+    id r1 = dict[@"responseId"] ?: dict[@"callbackId"];
+    if ([r1 isKindOfClass:NSString.class]) respId = r1;
+    NSDictionary *req = (respId.length && gObservedReqMap) ? gObservedReqMap[respId] : nil;
+    if (!req) return;  // 只记录和我们关心的请求配对上的回包，避免刷屏
+
+    if (gObservedRespCount >= 500) return;
+    gObservedRespCount++;
+
+    NSString *shortOp = req[@"op"];
+    NSRange dot = [shortOp rangeOfString:@"." options:NSBackwardsSearch];
+    if (dot.location != NSNotFound) shortOp = [shortOp substringFromIndex:dot.location + 1];
+
+    NSString *success = [NSString stringWithFormat:@"%@", resData[@"success"] ?: @"-"];
+    NSString *code    = [NSString stringWithFormat:@"%@", resData[@"resultCode"] ?: @"-"];
+    NSString *memo    = [NSString stringWithFormat:@"%@", resData[@"memo"] ?: @"-"];
+    NSString *err     = [NSString stringWithFormat:@"%@", resData[@"errorMessage"] ?: (resData[@"error"] ?: @"-")];
+
+    // 回包里最有诊断价值的几个字段：任务列表条数、可用次数、状态
+    NSMutableArray *hints = [NSMutableArray array];
+    id taskList = resData[@"farmTaskList"] ?: (resData[@"taskList"] ?: (resData[@"contentList"] ?: dict[@"farmTaskList"]));
+    if ([taskList isKindOfClass:NSArray.class]) {
+        [hints addObject:[NSString stringWithFormat:@"任务数=%lu", (unsigned long)[(NSArray *)taskList count]]];
+    }
+    if (resData[@"drawTimes"] != nil) [hints addObject:[NSString stringWithFormat:@"drawTimes=%@", resData[@"drawTimes"]]];
+    if (resData[@"status"] != nil) [hints addObject:[NSString stringWithFormat:@"status=%@", resData[@"status"]]];
+    NSArray *keys = resData.allKeys;
+    if (keys.count) {
+        NSArray *shown = keys.count > 10 ? [keys subarrayWithRange:NSMakeRange(0, 10)] : keys;
+        [hints addObject:[NSString stringWithFormat:@"字段=%@", [shown componentsJoinedByString:@","]]];
+    }
+
+    NSString *hintText = hints.count ? [hints componentsJoinedByString:@" | "] : @"";
+    [self recordStage:[NSString stringWithFormat:@"🔍 观测·回包#%ld %@ | bizKey=%@ taskId=%@ | success=%@ code=%@ memo=%@ err=%@ | %@",
+                       (long)gObservedRespCount,
+                       shortOp,
+                       [req[@"bizKey"] length] ? req[@"bizKey"] : @"-",
+                       [req[@"taskId"] length] ? req[@"taskId"] : @"-",
+                       success, code, memo, err, hintText]];
+}
+
 static BOOL sCCDiscoveryRunning = NO;
 
 // 探测抽抽乐页面结构：活动 tab 名、当前选中哪个、活动倒计时、机会数文案（带 x 坐标）。
@@ -6223,6 +6326,7 @@ static BOOL sCCDiscoveryRunning = NO;
 // 探测页面 tab → 对每个"还没有绑定"的 tab 依次切过去（页切过去时自己会发 listFarmTask，
 // 抓包拿到 sceneCode 后按 tab 名绑定）→ 最后切回原 tab 并拉一次任务。
 - (void)startChouchouDiscovery {
+    if (self.enableObserveOnly) return; // 观察模式：不自动切 tab
     if (!self.chouchouPageActive || !self.enableAutoChouchou) return;
     if (sCCDiscoveryRunning) return;
     sCCDiscoveryRunning = YES;
@@ -6286,6 +6390,7 @@ static BOOL sCCDiscoveryRunning = NO;
 }
 
 - (void)queryManorFarmTasks {
+    if (self.enableObserveOnly) return; // 观察模式：不主动拉任务列表
     if (!isWithinTaskActiveHours()) return;
     if (![self manorTaskPipelineEnabled]) return;
     PSDJsBridge *bridge = [self activeManorBridgeForRPC];
@@ -6314,6 +6419,7 @@ static BOOL sCCDiscoveryRunning = NO;
 // 之前只发 doFarmTask，服务端一直不认（任务状态不翻转），缺的可能就是这一步激活。
 // 该请求失败也无害（服务端只会回"未知操作"），日志里能看出来。
 - (void)applyManorFarmTaskWithBizKey:(NSString *)bizKey sceneCode:(NSString *)pinnedSceneCode {
+    if (self.enableObserveOnly) return; // 观察模式：不主动激活
     if (![self manorTaskPipelineEnabled] || !bizKey.length) return;
     PSDJsBridge *bridge = [self activeManorBridgeForRPC];
     if (!bridge) return;
@@ -6327,6 +6433,7 @@ static BOOL sCCDiscoveryRunning = NO;
 }
 
 - (void)doManorFarmTaskWithBizKey:(NSString *)bizKey sceneCode:(NSString *)pinnedSceneCode {
+    if (self.enableObserveOnly) return; // 观察模式：不主动做任务
     if (![self manorTaskPipelineEnabled] || !bizKey.length) return;
     PSDJsBridge *bridge = [self activeManorBridgeForRPC];
     if (!bridge) { [self logManorBridgeNotReady]; return; }
@@ -6347,6 +6454,7 @@ static BOOL sCCDiscoveryRunning = NO;
 }
 
 - (void)receiveManorFarmTaskAwardWithTaskId:(NSString *)taskId title:(NSString *)title sceneCode:(NSString *)pinnedSceneCode {
+    if (self.enableObserveOnly) return; // 观察模式：不主动领奖
     if (![self manorTaskPipelineEnabled] || !taskId.length) return;
     PSDJsBridge *bridge = [self activeManorBridgeForRPC];
     if (!bridge) { [self logManorBridgeNotReady]; return; }

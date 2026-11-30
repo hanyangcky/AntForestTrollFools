@@ -75,6 +75,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (assign, nonatomic) BOOL enableAutoFarmTasks; // 芭芭农场做任务集肥料与小鸡肥料自动领取
 @property (assign, nonatomic) BOOL enableAutoManor; // 蚂蚁庄园全自动日常（签到、小课堂答题、领饲料、喂小鸡与收肥料）
 @property (assign, nonatomic) BOOL enableAutoChouchou; // 庄园·抽抽乐自动做任务攒抽奖机会（不自动抽奖）
+@property (assign, nonatomic) BOOL enableObserveOnly; // 观察模式：停掉所有主动操作，只被动记录页面自发的 RPC 请求与回包
 @property (assign, nonatomic) BOOL chouchouPageActive; // 当前停留页面是否为抽抽乐活动页
 @property (nonatomic, copy) NSString *chouchouSceneCode; // 抽抽乐任务专属 sceneCode（从页面真实请求里抓到的，非 ANTFARM）
 @property (nonatomic, copy) NSString *chouchouCurrentTab;   // 页面上当前选中的活动 tab 名称（如"手作暖冬系列"）
@@ -82,6 +83,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (assign, nonatomic) NSTimeInterval chouchouTabExpireAt;         // 当前 tab 活动的到期时间戳（0 表示未知）
 -(BOOL)manorTaskPipelineEnabled; // 庄园任务通道是否可用（庄园开关 或 抽抽乐开关+当前在抽抽乐页）
 -(void)startChouchouDiscovery;  // 识别抽抽乐页面上的各活动（tab 名 / 倒计时）并抓取各自 sceneCode
+-(void)observeRpcRequest:(NSString *)msgStr operation:(NSString *)op; // 观察模式：记录页面发出的 RPC 请求
+-(void)observeRpcResponse:(id)value;                                  // 观察模式：记录对应的回包结果
 -(void)captureManorRpcSignature:(NSString *)msgStr operation:(NSString *)op; // 抓取任务类 RPC 的真实参数并记录
 -(void)probeChouchouSceneCodes; // 试探抽抽乐专属 sceneCode
 -(void)handleChouchouProbeResponse:(NSDictionary *)resData callbackId:(NSString *)cbId;
