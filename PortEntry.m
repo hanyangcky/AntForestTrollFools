@@ -1999,7 +1999,7 @@ static void installEarnEnergyCollector(id controller) {
 
     [self.view addSubview:grabber];
     UILabel *versionLabel = [[UILabel alloc] init];
-    versionLabel.text = @"当前版本：v3.3.21-chouche（抽抽乐+小鸡大厨）";
+    versionLabel.text = @"当前版本：v3.3.22-chouche（抽抽乐+小鸡大厨）";
     versionLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
     versionLabel.textColor = [UIColor systemGray2Color];
     versionLabel.textAlignment = NSTextAlignmentCenter;
@@ -2830,6 +2830,8 @@ static void portViewDidAppear(id self, SEL _cmd, BOOL animated) {
         }
     }
     if ([AntForestManager isManorURL:url] && (manager.enableAutoManor || manager.enableAutoChouchou || manager.enableAutoKitchen)) {
+        // 离开抽抽乐/厨房页后清掉标记，避免那边的延时任务继续往错误页面发请求
+        if (!isChouchouURL(url) && !isKitchenURL(url)) manager.chouchouPageActive = NO;
         id bridge = rewardBridgeFromController(self) ?: forestBridgeFromController(self);
         if (bridge && [bridge respondsToSelector:@selector(_doFlushMessageQueue:url:)]) {
             BOOL isFirstBind = (manager.manorBridge != bridge);
@@ -2892,6 +2894,7 @@ static void portViewDidAppear(id self, SEL _cmd, BOOL animated) {
         id bridge = rewardBridgeFromController(self) ?: forestBridgeFromController(self);
         if (bridge && [bridge respondsToSelector:@selector(_doFlushMessageQueue:url:)]) {
             manager.manorBridge = bridge;
+            manager.chouchouPageActive = NO;   // 已离开抽抽乐，避免抽抽乐那套延时任务继续跑
             [manager markManorPageActive:url.absoluteString];
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 [manager startKitchenLoop];

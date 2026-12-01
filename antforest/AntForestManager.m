@@ -6614,7 +6614,10 @@ static BOOL villaTaskIsJump(NSDictionary *task) {
     NSString *hex = [NSString stringWithFormat:@"%08x", (unsigned int)arc4random()];
     NSString *outBizNo = [NSString stringWithFormat:@"%@_%@_%@", bizKey, ms, hex];
     NSString *url = self.manorH5Url ?: @"https://66666674.h5app.alipay.com/www/index.html";
-    NSString *arg = [NSString stringWithFormat:@"[{\"handlerName\":\"rpc\",\"data\":{\"operationType\":\"com.alipay.antiep.finishTask\",\"showError\":false,\"showLoading\":false,\"requestData\":[{\"source\":\"ADBASICLIB\",\"sceneCode\":\"%@\",\"taskType\":\"%@\",\"requestType\":\"RPC\",\"outBizNo\":\"%@\"}],\"appName\":\"antiep\",\"facadeName\":\"AntiepWebRpc\",\"methodName\":\"finishTask\",\"getResponse\":true},\"callbackId\":\"rpc_fin%@_%@\"}]", taskSceneCode, bizKey, outBizNo, hex];
+    // 注意：格式串里的 %@ 个数必须和后面参数个数严格一致。
+    // 这里 callbackId 用 ms + hex 两个占位符，参数必须给满 5 个
+    // （少给一个会从可变参数栈上读到野指针，stringWithFormat 里 SIGSEGV —— 2026-12-01 就是这么崩的）。
+    NSString *arg = [NSString stringWithFormat:@"[{\"handlerName\":\"rpc\",\"data\":{\"operationType\":\"com.alipay.antiep.finishTask\",\"showError\":false,\"showLoading\":false,\"requestData\":[{\"source\":\"ADBASICLIB\",\"sceneCode\":\"%@\",\"taskType\":\"%@\",\"requestType\":\"RPC\",\"outBizNo\":\"%@\"}],\"appName\":\"antiep\",\"facadeName\":\"AntiepWebRpc\",\"methodName\":\"finishTask\",\"getResponse\":true},\"callbackId\":\"rpc_fin%@.%@\"}]", taskSceneCode, bizKey, outBizNo, ms, hex];
     [bridge _doFlushMessageQueue:arg url:url];
     [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：已上报完成 finishTask「%@」sceneCode=%@", bizKey, taskSceneCode]];
 }
@@ -7372,6 +7375,9 @@ static BOOL chouchouShouldSample(NSString *key) {
                             [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：开始任务「%@」（sceneCode=%@），先浏览 15 秒再上报完成", title, vsc2]];
                             if (villaJump.length) silentlyPrefetchTaskUrl(villaJump);
                             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                                // 15 秒内可能已经离开抽抽乐页（例如切到小鸡厨房），
+                                // 那时再发 finishTask 既无意义，也容易把请求发到错误页面。
+                                if (!self.chouchouPageActive) return;
                                 [self finishVillaIepTaskWithBizKey:bk2 taskSceneCode:vsc2];
                             });
                             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(19.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
