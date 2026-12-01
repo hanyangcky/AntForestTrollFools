@@ -6934,7 +6934,11 @@ static NSMutableDictionary<NSString *, NSNumber *> *gManorChanceCooldown = nil;
 static NSMutableDictionary<NSString *, NSNumber *> *gManorChanceAttempts = nil;
 static NSString *gManorChanceCooldownDate = nil;
 
-static BOOL manorChanceCanFire(NSString *key, NSInteger maxAttempts) {
+// 冷却时长可配版本。
+// 原来固定 300 秒，是为了"失败重试别刷屏"；但 villa 的任务是「每天可做 N 次」的，
+// 做完一次领完机会后会重新变回 TODO —— 300 秒冷却会把连做拆成每 5 分钟一次，
+// 用户看到的就是"做了一次就停了"。所以对"确实还有剩余次数"的任务改用短冷却。
+static BOOL manorChanceCanFireWithin(NSString *key, NSInteger maxAttempts, NSTimeInterval cooldown) {
     if (!key.length) return NO;
     if (!gManorChanceCooldown) gManorChanceCooldown = [NSMutableDictionary dictionary];
     if (!gManorChanceAttempts) gManorChanceAttempts = [NSMutableDictionary dictionary];
@@ -6948,10 +6952,36 @@ static BOOL manorChanceCanFire(NSString *key, NSInteger maxAttempts) {
     if (tries >= maxAttempts) return NO;
     NSNumber *last = gManorChanceCooldown[key];
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-    if (last && now - last.doubleValue < 300) return NO;   // 同一任务 5 分钟内不重复提交
+    if (last && now - last.doubleValue < cooldown) return NO;
     gManorChanceCooldown[key] = @(now);
     gManorChanceAttempts[key] = @(tries + 1);
     return YES;
+}
+
+static BOOL manorChanceCanFire(NSString *key, NSInteger maxAttempts) {
+    return manorChanceCanFireWithin(key, maxAttempts, 300);   // 同一任务 5 分钟内不重复提交
+}
+
+// villa 任务今天还剩几次可做。
+// 真机字段：顶层或 bizInfo 里的 rightsTimes / rightsTimesLimit（已做 / 上限），
+// 部分活动用 canDoTaskTimesLimit / doneTimes。拿不到就返回 -1（未知）。
+static NSInteger villaTaskRemainTimes(NSDictionary *task) {
+    if (![task isKindOfClass:NSDictionary.class]) return -1;
+    NSInteger limit = 0, done = 0;
+    for (NSDictionary *src in @[task,
+                                ([task[@"bizInfo"] isKindOfClass:NSDictionary.class] ? task[@"bizInfo"] : @{}),
+                                ([task[@"rights"] isKindOfClass:NSDictionary.class] ? task[@"rights"] : @{}),
+                                ([task[@"baseInfo"] isKindOfClass:NSDictionary.class] ? task[@"baseInfo"] : @{})]) {
+        if (![src isKindOfClass:NSDictionary.class] || !src.count) continue;
+        if (limit <= 0) limit = manorIntValue(src[@"canDoTaskTimesLimit"]);
+        if (limit <= 0) limit = manorIntValue(src[@"rightsTimesLimit"]);
+        if (done <= 0) done = manorIntValue(src[@"doneTimes"]);
+        if (done <= 0) done = manorIntValue(src[@"taskDoneTimes"]);
+        if (done <= 0) done = manorIntValue(src[@"rightsTimes"]);
+    }
+    if (limit <= 0) return -1;
+    NSInteger remain = limit - done;
+    return remain > 0 ? remain : 0;
 }
 
 // 抽抽乐专属任务识别（依据 2026-11-29 真机日志的真实 bizKey 校准）。
@@ -7220,8 +7250,16 @@ static BOOL chouchouShouldSample(NSString *key) {
                 NSString *claimKey = [NSString stringWithFormat:@"ANTFARM_CLAIM_TASK:%@", taskId];
                 BOOL shouldClaim = NO;
                 if (isChanceTask) {
-                    // 机会任务改用冷却式重试：即使这次请求失败，5 分钟后还会再试，不会被"当日已处理"永久挡住
-                    shouldClaim = manorChanceCanFire([@"CLAIM:" stringByAppendingString:taskId], 8);
+                    // 机会任务改用冷却式重试：即使这次请求失败，5 分钟后还会再试，不会被"当日已处理"永久挡住。
+                    // 但同一个任务每天能领多次（去杂货铺 limit=3），那种情况必须短冷却，
+                    // 否则第二次领取会被 300 秒挡住，表现仍然是"做一次就停"。
+                    NSInteger remain = villaTaskRemainTimes(task);
+                    NSString *claimChanceKey = [@"CLAIM:" stringByAppendingString:taskId];
+                    if (remain > 0) {
+                        shouldClaim = manorChanceCanFireWithin(claimChanceKey, MAX(8, remain * 3 + 2), 20);
+                    } else {
+                        shouldClaim = manorChanceCanFire(claimChanceKey, 8);
+                    }
                 } else if (![gDailyCompletedTasks containsObject:claimKey]) {
                     [gDailyCompletedTasks addObject:claimKey];
                     saveDailyTaskCache();
@@ -7248,6 +7286,19 @@ static BOOL chouchouShouldSample(NSString *key) {
                         // 双保险：RPC 领奖参数若不被服务端接受，2 秒后直接点页面上该任务的"领取"按钮，
                         // 让页面用它自己的接口去领，成功率最高。
                         [self clickChouchouClaimButtonForTitle:title delay:2.0];
+                    }
+                    if (villaClaimScene.length) {
+                        // 领到机会后，同一任务通常会重新变回 TODO（每天可做多次）。
+                        // 真机日志（2026-12-01 15:39~15:46）显示：领完后 4 分钟内没有任何拉取，
+                        // 直到 15:46 才又捞到 TODO —— 用户看到的就是"做了一次就停了"。
+                        // 这里按渐进间隔连拉 6 次（约 4 分钟），把下一轮 TODO 尽快捞出来接着做。
+                        for (NSNumber *gap in @[@(4.0), @(9.0), @(16.0), @(30.0), @(60.0), @(120.0)]) {
+                            NSTimeInterval g = gap.doubleValue;
+                            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(g * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                                if (!self.chouchouPageActive) return;
+                                [self queryManorFarmTasks];
+                            });
+                        }
                     }
                 }
             }
@@ -7310,8 +7361,17 @@ static BOOL chouchouShouldSample(NSString *key) {
                 NSString *taskKey = [NSString stringWithFormat:@"ANTFARM_FOOD_TASK:%@", bizKey];
                 BOOL shouldFire = NO;
                 if (isChanceTask) {
-                    // 机会任务冷却式重试，最多尝试 6 次，避免一次失败就整天放弃
-                    shouldFire = manorChanceCanFire([@"DO:" stringByAppendingString:bizKey], 6);
+                    // 机会任务冷却式重试，最多尝试 6 次，避免一次失败就整天放弃。
+                    // 「每天可做 N 次」的任务（去杂货铺逛一逛 limit=3）做完一次会重新变 TODO，
+                    // 这种情况必须用短冷却连做，否则要等 5 分钟才做下一次。
+                    NSInteger remain = villaTaskRemainTimes(task);
+                    NSString *doKey = [@"DO:" stringByAppendingString:bizKey];
+                    if (remain > 0) {
+                        NSInteger cap = MAX(6, remain * 2 + 2);
+                        shouldFire = manorChanceCanFireWithin(doKey, cap, 20);
+                    } else {
+                        shouldFire = manorChanceCanFire(doKey, 6);
+                    }
                 } else if (![gDailyCompletedTasks containsObject:taskKey]) {
                     [gDailyCompletedTasks addObject:taskKey];
                     saveDailyTaskCache();
@@ -7379,8 +7439,11 @@ static BOOL chouchouShouldSample(NSString *key) {
                             }
                             NSString *bk2 = [bizKey copy];
                             NSString *vsc2 = [villaTodoScene copy];
+                            NSInteger remainNow = villaTaskRemainTimes(task);
                             chanceFiredCount++;
-                            [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：开始任务「%@」（sceneCode=%@），先浏览 15 秒再上报完成", title, vsc2]];
+                            [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：开始任务「%@」（sceneCode=%@），先浏览 15 秒再上报完成%@",
+                                               title, vsc2,
+                                               remainNow > 0 ? [NSString stringWithFormat:@"（今日还可做 %ld 次，做完会自动接着做）", (long)remainNow] : @""]];
                             if (villaJump.length) silentlyPrefetchTaskUrl(villaJump);
                             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                                 // 15 秒内可能已经离开抽抽乐页（例如切到小鸡厨房），
@@ -7485,7 +7548,7 @@ static BOOL chouchouShouldSample(NSString *key) {
     }
     
     if (chanceFiredCount > 0) {
-        [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：本轮已派发 %ld 个机会任务请求（做任务/领机会），5 分钟内不重复提交", (long)chanceFiredCount]];
+        [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：本轮已派发 %ld 个机会任务请求（做任务/领机会）；还有剩余次数的任务 20 秒后可接着做，失败重试间隔 5 分钟", (long)chanceFiredCount]];
         // 机会任务提交后服务端状态是异步翻转的，2.5 秒那一次可能还没变成 FINISHED，
         // 这里再补一次较晚的拉取，确保做完的任务能及时被领掉。
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(9 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
