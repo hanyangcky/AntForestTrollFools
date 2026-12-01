@@ -176,6 +176,8 @@ NS_ASSUME_NONNULL_BEGIN
 // 抽抽乐 villa（H5 抽奖机）真实接口 —— 参数来自真机抓包
 -(void)queryVillaTasksWithTaskSceneCode:(NSString *)taskSceneCode;
 -(void)finishVillaIepTaskWithBizKey:(NSString *)bizKey taskSceneCode:(NSString *)taskSceneCode;
+-(void)doVillaFarmTaskWithBizKey:(NSString *)bizKey taskSceneCode:(NSString *)taskSceneCode;
+-(void)receiveVillaOrchardVisitAward;
 -(void)receiveVillaTaskAwardWithTask:(NSDictionary *)task taskSceneCode:(NSString *)taskSceneCode;
 
 -(void)queryTotalRank;

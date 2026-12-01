@@ -6564,6 +6564,31 @@ static BOOL villaTaskProgressIncomplete(NSDictionary *task) {
     return NO;
 }
 
+// 兑换型任务（"消耗饲料换机会"）：2026-12-01 抓包确认，它走的是 doFarmTask，
+// 参数只有 bizKey + taskSceneCode，没有 taskType / outBizNo，也不需要点弹窗确认：
+//   {"bizKey":"DAILY_DRAW_EXCHANGE_TASK_180","taskSceneCode":"ANTFARM_DAILY_DRAW_TASK"}
+//   {"bizKey":"IP_EXCHANGE_TASK_180","taskSceneCode":"ANTFARM_IP_DRAW_TASK"}
+static BOOL villaTaskIsExchange(NSDictionary *task) {
+    if (![task isKindOfClass:NSDictionary.class]) return NO;
+    NSString *bk = [NSString stringWithFormat:@"%@", task[@"bizKey"] ?: @""];
+    NSString *tag = [NSString stringWithFormat:@"%@", task[@"taskTag"] ?: @""];
+    NSString *title = [NSString stringWithFormat:@"%@", task[@"title"] ?: @""];
+    NSString *desc = [NSString stringWithFormat:@"%@", task[@"desc"] ?: @""];
+    if ([bk containsString:@"EXCHANGE_TASK"] || [bk containsString:@"Exchange"]) return YES;
+    if ([tag containsString:@"EXCHANGE"]) return YES;
+    if ([title containsString:@"消耗"] || [title containsString:@"兑换"]) return YES;
+    if ([desc containsString:@"消耗"] || [desc containsString:@"换取"]) return YES;
+    return NO;
+}
+
+// 跳转型任务（innerAction=JUMP，例如"去芭芭农场逛一逛"IP_BBNC_GYG26）：
+// 真正完成靠目标页自己上报，villa 这边只能先发 doFarmTask 标记开始。
+static BOOL villaTaskIsJump(NSDictionary *task) {
+    if (![task isKindOfClass:NSDictionary.class]) return NO;
+    NSString *ia = [NSString stringWithFormat:@"%@", task[@"innerAction"] ?: @""];
+    return [@"JUMP" isEqualToString:ia];
+}
+
 - (void)queryVillaTasksWithTaskSceneCode:(NSString *)taskSceneCode {
     if (self.enableObserveOnly) return;
     if (!taskSceneCode.length) return;
@@ -6591,6 +6616,43 @@ static BOOL villaTaskProgressIncomplete(NSDictionary *task) {
     NSString *arg = [NSString stringWithFormat:@"[{\"handlerName\":\"rpc\",\"data\":{\"operationType\":\"com.alipay.antiep.finishTask\",\"showError\":false,\"showLoading\":false,\"requestData\":[{\"source\":\"ADBASICLIB\",\"sceneCode\":\"%@\",\"taskType\":\"%@\",\"requestType\":\"RPC\",\"outBizNo\":\"%@\"}],\"appName\":\"antiep\",\"facadeName\":\"AntiepWebRpc\",\"methodName\":\"finishTask\",\"getResponse\":true},\"callbackId\":\"rpc_fin%@_%@\"}]", taskSceneCode, bizKey, outBizNo, hex];
     [bridge _doFlushMessageQueue:arg url:url];
     [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：已上报完成 finishTask「%@」sceneCode=%@", bizKey, taskSceneCode]];
+}
+
+// 兑换 / 跳转型任务专用的 doFarmTask。2026-12-01 真机抓包原文：
+// {"operationType":"com.alipay.antfarm.doFarmTask",
+//  "requestData":[{"source":"antfarm_villa","sceneCode":"ANTFARM","requestType":"RPC",
+//                  "bizKey":"DAILY_DRAW_EXCHANGE_TASK_180","taskSceneCode":"ANTFARM_DAILY_DRAW_TASK"}],
+//  "disableLimitView":true,"appName":"antfarm","facadeName":"AntFarmWebRpc","methodName":"doFarmTask"}
+- (void)doVillaFarmTaskWithBizKey:(NSString *)bizKey taskSceneCode:(NSString *)taskSceneCode {
+    if (self.enableObserveOnly) return;
+    if (!bizKey.length || !taskSceneCode.length) return;
+    PSDJsBridge *bridge = [self activeManorBridgeForRPC];
+    if (!bridge) return;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    NSString *timeStamp = [NSString stringWithFormat:@"%ld", (long)(now * 1000)];
+    NSString *randNum = [AntForestManager getNumberRandom:15];
+    NSString *url = self.manorH5Url ?: @"https://66666674.h5app.alipay.com/www/index.html";
+    NSString *arg = [NSString stringWithFormat:@"[{\"handlerName\":\"rpc\",\"data\":{\"operationType\":\"com.alipay.antfarm.doFarmTask\",\"showError\":false,\"showLoading\":false,\"requestData\":[{\"source\":\"antfarm_villa\",\"sceneCode\":\"ANTFARM\",\"requestType\":\"RPC\",\"bizKey\":\"%@\",\"taskSceneCode\":\"%@\"}],\"disableLimitView\":true,\"appName\":\"antfarm\",\"facadeName\":\"AntFarmWebRpc\",\"methodName\":\"doFarmTask\",\"getResponse\":true},\"callbackId\":\"rpc_dft_%@.%@\"}]", bizKey, taskSceneCode, timeStamp, randNum];
+    [bridge _doFlushMessageQueue:arg url:url];
+}
+
+// 芭芭农场访问奖励。抓包原文（用户在芭芭农场里停留后由页面发出）：
+// {"operationType":"com.alipay.antorchard.receiveOrchardVisitAward",
+//  "requestData":[{"diversionSource":"ManualFirestTotal","version":"20261022.01",
+//                  "sceneCode":"ORCHARD","source":"zhuangyuan_ipchouchoule","requestType":"NORMAL"}],
+//  "appName":"antorchard","facadeName":"OrchardRpc","methodName":"receiveOrchardVisitAward"}
+// 说明：服务端可能要求真实进入过果园，静默发送不一定成功 —— 失败就由用户手动做，不影响其他任务。
+- (void)receiveVillaOrchardVisitAward {
+    if (self.enableObserveOnly) return;
+    PSDJsBridge *bridge = [self activeManorBridgeForRPC];
+    if (!bridge) return;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    NSString *timeStamp = [NSString stringWithFormat:@"%ld", (long)(now * 1000)];
+    NSString *randNum = [AntForestManager getNumberRandom:15];
+    NSString *url = self.manorH5Url ?: @"https://66666674.h5app.alipay.com/www/index.html";
+    NSString *arg = [NSString stringWithFormat:@"[{\"handlerName\":\"rpc\",\"data\":{\"operationType\":\"com.alipay.antorchard.receiveOrchardVisitAward\",\"showError\":false,\"showLoading\":false,\"requestData\":[{\"diversionSource\":\"ManualFirestTotal\",\"version\":\"20261022.01\",\"sceneCode\":\"ORCHARD\",\"source\":\"zhuangyuan_ipchouchoule\",\"requestType\":\"NORMAL\"}],\"disableLimitView\":true,\"appName\":\"antorchard\",\"facadeName\":\"OrchardRpc\",\"methodName\":\"receiveOrchardVisitAward\",\"getResponse\":true},\"callbackId\":\"rpc_orc_%@.%@\"}]", timeStamp, randNum];
+    [bridge _doFlushMessageQueue:arg url:url];
+    [self recordStage:@"🐔 抽抽乐：已静默上报芭芭农场访问奖励（若服务端要求真实进园，需要手动点一次）"];
 }
 
 - (void)receiveVillaTaskAwardWithTask:(NSDictionary *)task taskSceneCode:(NSString *)taskSceneCode {
@@ -7036,6 +7098,40 @@ static BOOL chouchouShouldSample(NSString *key) {
                                 ccSafetySkipped++;
                                 if (ccTodo <= 3) {
                                     [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：任务“%@”进度未满（%@），跳过", title, task[@"desc"] ?: @"-"]];
+                                }
+                                continue;
+                            }
+                            // 兑换型任务（"消耗饲料换机会"）：真机抓包确认它就是 doFarmTask，
+                            // 不需要点弹窗、也不需要 finishTask。静默发一次即可，服务端直接把机会加上。
+                            if (villaTaskIsExchange(task)) {
+                                chanceFiredCount++;
+                                [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：兑换型「%@」（%@），静默发 doFarmTask 兑换", title, task[@"desc"] ?: @"-"]];
+                                [self doVillaFarmTaskWithBizKey:bizKey taskSceneCode:villaTodoScene];
+                                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                                    [self queryManorFarmTasks];
+                                });
+                                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(20.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                                    [self queryManorFarmTasks];
+                                });
+                                taskDelayIndex++;
+                                continue;
+                            }
+                            // 跳转型任务（"去芭芭农场逛一逛"）：先 doFarmTask 标记开始；
+                            // 芭芭农场（BBNC）再补一次访问奖励上报，其他跳转（购物/小程序）一律跳过交给用户。
+                            if (villaTaskIsJump(task)) {
+                                if ([bizKey rangeOfString:@"BBNC"].location != NSNotFound) {
+                                    chanceFiredCount++;
+                                    [self recordStage:[NSString stringWithFormat:@"🐔 抽抽乐：跳转型「%@」，先上报 doFarmTask，再尝试芭芭农场访问奖励", title]];
+                                    [self doVillaFarmTaskWithBizKey:bizKey taskSceneCode:villaTodoScene];
+                                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                                        [self receiveVillaOrchardVisitAward];
+                                    });
+                                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                                        [self queryManorFarmTasks];
+                                    });
+                                    taskDelayIndex++;
+                                } else {
+                                    ccSafetySkipped++;
                                 }
                                 continue;
                             }
