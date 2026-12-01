@@ -6674,6 +6674,20 @@ static BOOL villaTaskIsJump(NSDictionary *task) {
  不做任何烹饪/消耗动作，只把食材领进来。
 */
 
+// 服务端 JSON 里字段可能是 null（NSNull），直接 [nsNull integerValue] 会抛
+// unrecognized selector 直接把支付宝打崩。这里统一做安全取值。
+static NSInteger manorIntValue(id v) {
+    if ([v isKindOfClass:NSNumber.class]) return [(NSNumber *)v integerValue];
+    if ([v isKindOfClass:NSString.class]) return [(NSString *)v integerValue];
+    return 0;
+}
+
+static NSString *manorStrValue(id v) {
+    if ([v isKindOfClass:NSString.class]) return (NSString *)v;
+    if ([v isKindOfClass:NSNumber.class]) return [(NSNumber *)v stringValue];
+    return @"";
+}
+
 static NSString *const kKitchenSceneCode = @"ANTFARM_AI_KITCHEN_TASK";
 
 - (void)startKitchenLoop {
@@ -6743,8 +6757,8 @@ static NSString *const kKitchenSceneCode = @"ANTFARM_AI_KITCHEN_TASK";
     if (self.enableObserveOnly) return;
     NSString *bizKey = [NSString stringWithFormat:@"%@", task[@"bizKey"] ?: @""];
     if (!bizKey.length || [bizKey isEqualToString:@"(null)"]) return;
-    NSInteger count = [task[@"canReceiveAwardCount"] integerValue];
-    if (count <= 0) count = [task[@"awardCount"] integerValue];
+    NSInteger count = manorIntValue(task[@"canReceiveAwardCount"]);
+    if (count <= 0) count = manorIntValue(task[@"awardCount"]);
     if (count <= 0) count = 1;
     PSDJsBridge *bridge = [self activeManorBridgeForRPC];
     if (!bridge) return;
@@ -6785,26 +6799,27 @@ static NSString *const kKitchenSceneCode = @"ANTFARM_AI_KITCHEN_TASK";
 
     for (NSDictionary *task in list) {
         if (![task isKindOfClass:NSDictionary.class]) continue;
-        NSString *bizKey = [NSString stringWithFormat:@"%@", task[@"bizKey"] ?: @""];
-        NSString *status = [NSString stringWithFormat:@"%@", task[@"taskStatus"] ?: @""];
-        NSString *mode = [NSString stringWithFormat:@"%@", task[@"taskMode"] ?: @""];
-        NSString *lvl2 = [NSString stringWithFormat:@"%@", task[@"categorizationSecondLevel"] ?: @""];
-        NSString *inner = [NSString stringWithFormat:@"%@", task[@"innerAction"] ?: @""];
-        NSString *target = [NSString stringWithFormat:@"%@", task[@"targetUrl"] ?: @""];
-        NSString *title = [NSString stringWithFormat:@"%@", task[@"title"] ?: @""];
-        if (!bizKey.length || [bizKey isEqualToString:@"(null)"]) continue;
+        @try {
+        NSString *bizKey = manorStrValue(task[@"bizKey"]);
+        NSString *status = manorStrValue(task[@"taskStatus"]);
+        NSString *mode = manorStrValue(task[@"taskMode"]);
+        NSString *lvl2 = manorStrValue(task[@"categorizationSecondLevel"]);
+        NSString *inner = manorStrValue(task[@"innerAction"]);
+        NSString *target = manorStrValue(task[@"targetUrl"]);
+        NSString *title = manorStrValue(task[@"title"]);
+        if (!bizKey.length) continue;
 
         // 领奖优先：只要状态是 FINISHED 且还有可领数量，就领 —— 不管它是哪一类。
         // 真机实证（点淘任务 AI_KITCHEN_diantao1027）：跳转型任务没有 finishTask，
         // 完成状态是目标 App 自己上报的，回到厨房后只差一次 receiveTaskAward。
         if ([status isEqualToString:@"FINISHED"]) {
-            if ([task[@"canReceiveAwardCount"] integerValue] > 0) [claims addObject:task];
+            if (manorIntValue(task[@"canReceiveAwardCount"]) > 0) [claims addObject:task];
             continue;
         }
         if (![status isEqualToString:@"TODO"]) continue;
 
         // 游戏类：不做（用户明确要求）
-        BOOL isGame = [lvl2 isEqualToString:@"Game"] || task[@"categorizationParamModel"] != nil ||
+        BOOL isGame = [lvl2 isEqualToString:@"Game"] || [task[@"categorizationParamModel"] isKindOfClass:NSDictionary.class] ||
                       [bizKey containsString:@"GAME"] || [bizKey hasPrefix:@"cclyx"];
         if (isGame) { skipCnt++; continue; }
         // 跳转类：外卖红包、点淘、小程序等，必须真实进入目标页才算完成，插件只负责事后领奖
@@ -6816,33 +6831,36 @@ static NSString *const kKitchenSceneCode = @"ANTFARM_AI_KITCHEN_TASK";
             continue;
         }
 
-        if ([status isEqualToString:@"TODO"]) {
-            if (!([mode isEqualToString:@"VIEW"] || [mode isEqualToString:@"TRIGGER"])) { skipCnt++; continue; }
-            [todos addObject:task];
+        if (!([mode isEqualToString:@"VIEW"] || [mode isEqualToString:@"TRIGGER"])) { skipCnt++; continue; }
+        [todos addObject:task];
+        } @catch (NSException *e) {
+            [self recordStage:[NSString stringWithFormat:@"🍳 小鸡厨房：解析单个任务出错，已跳过（%@）", e.reason ?: @"unknown"]];
         }
     }
 
     for (NSDictionary *task in claims) {
-        NSString *bizKey = [NSString stringWithFormat:@"%@", task[@"bizKey"]];
+        NSString *bizKey = manorStrValue(task[@"bizKey"]);
+        if (!bizKey.length) continue;
         if (!manorChanceCanFire([@"KT:CLAIM:" stringByAppendingString:bizKey], 4)) continue;
         claimCnt++;
         [self receiveKitchenTaskAwardWithTask:task];
     }
 
     for (NSDictionary *task in todos) {
-        NSString *bizKey = [NSString stringWithFormat:@"%@", task[@"bizKey"]];
+        NSString *bizKey = manorStrValue(task[@"bizKey"]);
+        if (!bizKey.length) continue;
         if (!manorChanceCanFire([@"KT:DO:" stringByAppendingString:bizKey], 3)) continue;
         todoCnt++;
-        NSString *target = [NSString stringWithFormat:@"%@", task[@"targetUrl"] ?: @""];
-        NSInteger award = [task[@"canReceiveAwardCount"] integerValue];
-        if (award <= 0) award = [task[@"awardCount"] integerValue];
+        NSString *target = manorStrValue(task[@"targetUrl"]);
+        NSInteger award = manorIntValue(task[@"canReceiveAwardCount"]);
+        if (award <= 0) award = manorIntValue(task[@"awardCount"]);
         if (award <= 0) award = 1;
         NSString *bk = [bizKey copy];
-        NSDictionary *snap = @{@"bizKey": bk,
-                               @"title": [NSString stringWithFormat:@"%@", task[@"title"] ?: bk],
-                               @"canReceiveAwardCount": @(award)};
+        NSString *titleStr = manorStrValue(task[@"title"]);
+        if (!titleStr.length) titleStr = bk;
+        NSDictionary *snap = @{@"bizKey": bk, @"title": titleStr, @"canReceiveAwardCount": @(award)};
         [self recordStage:[NSString stringWithFormat:@"🍳 小鸡厨房：开始任务「%@」，%@秒后上报完成",
-                           snap[@"title"], target.length ? @"后台浏览 6" : @"1"]];
+                           titleStr, target.length ? @"后台浏览 6" : @"1"]];
         if (target.length) silentlyPrefetchTaskUrl(target);
         NSTimeInterval wait = target.length ? 6.0 : 1.0;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -7131,7 +7149,9 @@ static BOOL chouchouShouldSample(NSString *key) {
         NSString *status = task[@"taskStatus"] ?: @"";
         NSString *title = task[@"title"] ?: (bizKey.length ? bizKey : taskId);
         NSString *mode = task[@"taskMode"] ?: @"";
-        NSInteger award = [task[@"awardCount"] integerValue] ?: ([task[@"canReceiveAwardCount"] integerValue] ?: 90);
+        NSInteger award = manorIntValue(task[@"awardCount"]);
+        if (award <= 0) award = manorIntValue(task[@"canReceiveAwardCount"]);
+        if (award <= 0) award = 90;
         
         // 抽抽乐页：列表里绝大部分是庄园本体的饲料/养鸡/支付任务，只处理抽抽乐专属任务。
         // 判不准的任务先跳过，并把原始字段打一次样本日志，便于后续精确补白名单。
@@ -7855,7 +7875,16 @@ static BOOL chouchouShouldSample(NSString *key) {
         if ([kitchenRid containsString:@"_ktl_"]) {
             NSArray *kt = [resData[@"farmTaskList"] isKindOfClass:NSArray.class] ? resData[@"farmTaskList"]
                          : ([dict[@"farmTaskList"] isKindOfClass:NSArray.class] ? dict[@"farmTaskList"] : nil);
-            if (kt.count) [self handleKitchenTaskList:kt];
+            if (kt.count) {
+                // 回包可能来自非主线程，任务处理里要开 WebView / 读 NSUserDefaults，统一挪到主线程
+                if ([NSThread isMainThread]) {
+                    [self handleKitchenTaskList:kt];
+                } else {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        [self handleKitchenTaskList:kt];
+                    });
+                }
+            }
             return;
         }
         if ([kitchenRid containsString:@"_ktf_"] || [kitchenRid containsString:@"_kta_"] || [kitchenRid containsString:@"_kte_"]) {
