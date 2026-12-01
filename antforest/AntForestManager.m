@@ -5888,6 +5888,7 @@ static BOOL isChouchouPageURL(NSString *urlString) {
 - (BOOL)manorTaskPipelineEnabled {
     if (self.enableAutoManor) return YES;
     if (self.enableAutoChouchou && self.chouchouPageActive) return YES;
+    if (self.enableAutoKitchen) return YES;   // 小鸡厨房独立开关，不依赖庄园/抽抽乐
     return NO;
 }
 
@@ -6653,6 +6654,185 @@ static BOOL villaTaskIsJump(NSDictionary *task) {
     NSString *arg = [NSString stringWithFormat:@"[{\"handlerName\":\"rpc\",\"data\":{\"operationType\":\"com.alipay.antorchard.receiveOrchardVisitAward\",\"showError\":false,\"showLoading\":false,\"requestData\":[{\"diversionSource\":\"ManualFirestTotal\",\"version\":\"20261022.01\",\"sceneCode\":\"ORCHARD\",\"source\":\"zhuangyuan_ipchouchoule\",\"requestType\":\"NORMAL\"}],\"disableLimitView\":true,\"appName\":\"antorchard\",\"facadeName\":\"OrchardRpc\",\"methodName\":\"receiveOrchardVisitAward\",\"getResponse\":true},\"callbackId\":\"rpc_orc_%@.%@\"}]", timeStamp, randNum];
     [bridge _doFlushMessageQueue:arg url:url];
     [self recordStage:@"🐔 抽抽乐：已静默上报芭芭农场访问奖励（若服务端要求真实进园，需要手动点一次）"];
+}
+
+/* ==================== 小鸡厨房（小鸡大厨） ====================
+ 2026-12-01 真机抓包（Frida 包 AlipayJSBridge.call）确认的完整链路：
+   1) 进入厨房：com.alipay.antfarm.enterAiKitchen
+      {"source":"aikitchen_daily","sceneCode":"ANTFARM","requestType":"RPC"}
+   2) 拉任务：com.alipay.antfarm.listFarmTask
+      {"source":"H5","sceneCode":"ANTFARM_AI_KITCHEN_TASK","requestType":"NORMAL","topTask":"",
+       "taskSceneCode":"ANTFARM_AI_KITCHEN_TASK","signSceneCode":""}   appName=antfarm / AntFarmWebRpc
+   3) 做任务：com.alipay.antieptask.finishTaskantfarm（注意 operationType 尾部带 appName 后缀）
+      {"source":"aikitchen_daily","sceneCode":"ANTFARM_AI_KITCHEN_TASK","requestType":"NORMAL",
+       "taskType":"viewCuisineTrivia04","outBizNo":"<userId><毫秒>","bizKey":"viewCuisineTrivia04",
+       "userId":"<userId>","taskSceneCode":"ANTFARM_AI_KITCHEN_TASK"}   appName=antieptask
+   4) 领食材：com.alipay.antieptask.receiveTaskAwardantfarm
+      {"source":"antfarm","sceneCode":"ANTFARM_AI_KITCHEN_TASK","requestType":"RPC",
+       "taskType":"viewCuisineTrivia04","ignoreLimit":true,"awardCountForReceive":1}  appName=antieptask
+ 跳过：Game 类（水世界等级）、In_App/小程序跳转类（外卖红包）、JUMP 类。
+ 不做任何烹饪/消耗动作，只把食材领进来。
+*/
+
+static NSString *const kKitchenSceneCode = @"ANTFARM_AI_KITCHEN_TASK";
+
+- (void)startKitchenLoop {
+    if (self.enableObserveOnly) return;
+    if (!self.enableAutoKitchen) return;
+    static NSTimeInterval lastKitchenLoop = 0;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if (now - lastKitchenLoop < 25) return;   // 防止重复进入页面时叠加多轮
+    lastKitchenLoop = now;
+    [self recordStage:@"🍳 小鸡厨房：已进入小鸡大厨，开始自动做任务攒食材（游戏、外卖红包等跳转任务跳过；不自动烹饪）"];
+    [self enterAiKitchenOnce];
+    // 页面刚开时 Bridge 与任务列表可能都还没就绪，分 6 轮兜底拉取（每轮 12 秒）
+    for (NSInteger i = 0; i < 6; i++) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((2.0 + i * 12.0) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self queryKitchenTasks];
+        });
+    }
+}
+
+- (void)enterAiKitchenOnce {
+    if (self.enableObserveOnly) return;
+    if (!self.enableAutoKitchen) return;
+    PSDJsBridge *bridge = [self activeManorBridgeForRPC];
+    if (!bridge) return;
+    NSString *url = self.manorH5Url ?: @"https://66666674.h5app.alipay.com/www/index.html";
+    NSString *arg = @"[{\"handlerName\":\"rpc\",\"data\":{\"operationType\":\"com.alipay.antfarm.enterAiKitchen\",\"showError\":false,\"showLoading\":false,\"requestData\":[{\"source\":\"aikitchen_daily\",\"sceneCode\":\"ANTFARM\",\"requestType\":\"RPC\"}],\"disableLimitView\":true,\"getResponse\":true},\"callbackId\":\"rpc_kte_1\"}]";
+    [bridge _doFlushMessageQueue:arg url:url];
+}
+
+- (void)queryKitchenTasks {
+    if (self.enableObserveOnly) return;
+    if (!self.enableAutoKitchen) return;
+    PSDJsBridge *bridge = [self activeManorBridgeForRPC];
+    if (!bridge) return;
+    static NSTimeInterval lastKitchenQuery = 0;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if (now - lastKitchenQuery < 3) return;
+    lastKitchenQuery = now;
+    NSString *timeStamp = [NSString stringWithFormat:@"%ld", (long)(now * 1000)];
+    NSString *randNum = [AntForestManager getNumberRandom:12];
+    NSString *url = self.manorH5Url ?: @"https://66666674.h5app.alipay.com/www/index.html";
+    NSString *arg = [NSString stringWithFormat:@"[{\"handlerName\":\"rpc\",\"data\":{\"operationType\":\"com.alipay.antfarm.listFarmTask\",\"showError\":false,\"showLoading\":false,\"requestData\":[{\"source\":\"H5\",\"sceneCode\":\"%@\",\"requestType\":\"NORMAL\",\"topTask\":\"\",\"taskSceneCode\":\"%@\",\"signSceneCode\":\"\"}],\"disableLimitView\":true,\"appName\":\"antfarm\",\"facadeName\":\"AntFarmWebRpc\",\"methodName\":\"listFarmTask\",\"getResponse\":true},\"callbackId\":\"rpc_ktl_%@.%@\"}]", kKitchenSceneCode, kKitchenSceneCode, timeStamp, randNum];
+    [bridge _doFlushMessageQueue:arg url:url];
+}
+
+- (void)finishKitchenTaskWithBizKey:(NSString *)bizKey {
+    if (self.enableObserveOnly) return;
+    if (!bizKey.length) return;
+    PSDJsBridge *bridge = [self activeManorBridgeForRPC];
+    if (!bridge) return;
+    NSString *uid = self.myUserId ?: @"";
+    if (!uid.length) {
+        [self recordStage:@"🍳 小鸡厨房：拿不到 userId，跳过 finishTask（该接口必须带 userId/outBizNo）"];
+        return;
+    }
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    NSString *ms = [NSString stringWithFormat:@"%ld", (long)(now * 1000)];
+    NSString *outBizNo = [NSString stringWithFormat:@"%@%@", uid, ms];   // 抓包形态：userId + 13 位毫秒
+    NSString *randNum = [AntForestManager getNumberRandom:12];
+    NSString *url = self.manorH5Url ?: @"https://66666674.h5app.alipay.com/www/index.html";
+    NSString *arg = [NSString stringWithFormat:@"[{\"handlerName\":\"rpc\",\"data\":{\"operationType\":\"com.alipay.antieptask.finishTaskantfarm\",\"showError\":false,\"showLoading\":false,\"requestData\":[{\"source\":\"aikitchen_daily\",\"sceneCode\":\"%@\",\"requestType\":\"NORMAL\",\"taskType\":\"%@\",\"outBizNo\":\"%@\",\"bizKey\":\"%@\",\"userId\":\"%@\",\"taskSceneCode\":\"%@\"}],\"disableLimitView\":true,\"appName\":\"antieptask\",\"getResponse\":true},\"callbackId\":\"rpc_ktf_%@.%@\"}]", kKitchenSceneCode, bizKey, outBizNo, bizKey, uid, kKitchenSceneCode, ms, randNum];
+    [bridge _doFlushMessageQueue:arg url:url];
+    [self recordStage:[NSString stringWithFormat:@"🍳 小鸡厨房：已上报完成 finishTask「%@」", bizKey]];
+}
+
+- (void)receiveKitchenTaskAwardWithTask:(NSDictionary *)task {
+    if (self.enableObserveOnly) return;
+    NSString *bizKey = [NSString stringWithFormat:@"%@", task[@"bizKey"] ?: @""];
+    if (!bizKey.length || [bizKey isEqualToString:@"(null)"]) return;
+    NSInteger count = [task[@"canReceiveAwardCount"] integerValue];
+    if (count <= 0) count = [task[@"awardCount"] integerValue];
+    if (count <= 0) count = 1;
+    PSDJsBridge *bridge = [self activeManorBridgeForRPC];
+    if (!bridge) return;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    NSString *ms = [NSString stringWithFormat:@"%ld", (long)(now * 1000)];
+    NSString *randNum = [AntForestManager getNumberRandom:12];
+    NSString *url = self.manorH5Url ?: @"https://66666674.h5app.alipay.com/www/index.html";
+    NSString *arg = [NSString stringWithFormat:@"[{\"handlerName\":\"rpc\",\"data\":{\"operationType\":\"com.alipay.antieptask.receiveTaskAwardantfarm\",\"showError\":false,\"showLoading\":false,\"requestData\":[{\"source\":\"antfarm\",\"sceneCode\":\"%@\",\"requestType\":\"RPC\",\"taskType\":\"%@\",\"ignoreLimit\":true,\"awardCountForReceive\":%ld}],\"disableLimitView\":true,\"appName\":\"antieptask\",\"getResponse\":true},\"callbackId\":\"rpc_kta_%@.%@\"}]", kKitchenSceneCode, bizKey, (long)count, ms, randNum];
+    [bridge _doFlushMessageQueue:arg url:url];
+    [self recordStage:[NSString stringWithFormat:@"🍳 小鸡厨房：已领取食材「%@」×%ld", task[@"title"] ?: bizKey, (long)count]];
+}
+
+- (void)handleKitchenTaskList:(NSArray *)list {
+    if (self.enableObserveOnly) return;
+    if (!self.enableAutoKitchen) return;
+    if (![list isKindOfClass:NSArray.class] || !list.count) return;
+
+    NSInteger todoCnt = 0, claimCnt = 0, skipCnt = 0;
+    NSMutableArray<NSDictionary *> *claims = [NSMutableArray array];
+    NSMutableArray<NSDictionary *> *todos = [NSMutableArray array];
+
+    for (NSDictionary *task in list) {
+        if (![task isKindOfClass:NSDictionary.class]) continue;
+        NSString *bizKey = [NSString stringWithFormat:@"%@", task[@"bizKey"] ?: @""];
+        NSString *status = [NSString stringWithFormat:@"%@", task[@"taskStatus"] ?: @""];
+        NSString *mode = [NSString stringWithFormat:@"%@", task[@"taskMode"] ?: @""];
+        NSString *lvl2 = [NSString stringWithFormat:@"%@", task[@"categorizationSecondLevel"] ?: @""];
+        NSString *inner = [NSString stringWithFormat:@"%@", task[@"innerAction"] ?: @""];
+        NSString *target = [NSString stringWithFormat:@"%@", task[@"targetUrl"] ?: @""];
+        NSString *title = [NSString stringWithFormat:@"%@", task[@"title"] ?: @""];
+        if (!bizKey.length || [bizKey isEqualToString:@"(null)"]) continue;
+
+        // 游戏类：一律跳过（用户明确要求）
+        BOOL isGame = [lvl2 isEqualToString:@"Game"] || task[@"categorizationParamModel"] != nil ||
+                      [bizKey containsString:@"GAME"] || [bizKey hasPrefix:@"cclyx"];
+        if (isGame) { skipCnt++; continue; }
+        // 跳转类：外卖红包、小程序等，需要真实进入目标页，跳过
+        BOOL isJump = [inner isEqualToString:@"JUMP"] || [lvl2 isEqualToString:@"In_App"] ||
+                      (target.length && [target containsString:@"startapp"] && ![target containsString:@"20000067"]);
+        if (isJump) { skipCnt++; continue; }
+
+        if ([status isEqualToString:@"FINISHED"]) {
+            if ([task[@"canReceiveAwardCount"] integerValue] > 0) [claims addObject:task];
+            continue;
+        }
+        if ([status isEqualToString:@"TODO"]) {
+            if (!([mode isEqualToString:@"VIEW"] || [mode isEqualToString:@"TRIGGER"])) { skipCnt++; continue; }
+            [todos addObject:task];
+        }
+    }
+
+    for (NSDictionary *task in claims) {
+        NSString *bizKey = [NSString stringWithFormat:@"%@", task[@"bizKey"]];
+        if (!manorChanceCanFire([@"KT:CLAIM:" stringByAppendingString:bizKey], 4)) continue;
+        claimCnt++;
+        [self receiveKitchenTaskAwardWithTask:task];
+    }
+
+    for (NSDictionary *task in todos) {
+        NSString *bizKey = [NSString stringWithFormat:@"%@", task[@"bizKey"]];
+        if (!manorChanceCanFire([@"KT:DO:" stringByAppendingString:bizKey], 3)) continue;
+        todoCnt++;
+        NSString *target = [NSString stringWithFormat:@"%@", task[@"targetUrl"] ?: @""];
+        NSInteger award = [task[@"canReceiveAwardCount"] integerValue];
+        if (award <= 0) award = [task[@"awardCount"] integerValue];
+        if (award <= 0) award = 1;
+        NSString *bk = [bizKey copy];
+        NSDictionary *snap = @{@"bizKey": bk,
+                               @"title": [NSString stringWithFormat:@"%@", task[@"title"] ?: bk],
+                               @"canReceiveAwardCount": @(award)};
+        [self recordStage:[NSString stringWithFormat:@"🍳 小鸡厨房：开始任务「%@」，%@秒后上报完成",
+                           snap[@"title"], target.length ? @"后台浏览 6" : @"1"]];
+        if (target.length) silentlyPrefetchTaskUrl(target);
+        NSTimeInterval wait = target.length ? 6.0 : 1.0;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self finishKitchenTaskWithBizKey:bk];
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((wait + 3.0) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self receiveKitchenTaskAwardWithTask:snap];
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((wait + 10.0) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self queryKitchenTasks];
+        });
+    }
+
+    if (claimCnt || todoCnt) {
+        [self recordStage:[NSString stringWithFormat:@"🍳 小鸡厨房：本轮待领 %ld 个、待做 %ld 个、跳过 %ld 个", (long)claimCnt, (long)todoCnt, (long)skipCnt]];
+    }
 }
 
 - (void)receiveVillaTaskAwardWithTask:(NSDictionary *)task taskSceneCode:(NSString *)taskSceneCode {
@@ -7642,6 +7822,19 @@ static BOOL chouchouShouldSample(NSString *key) {
     
     @try {
         NSDictionary *resData = [dict[@"resData"] isKindOfClass:NSDictionary.class] ? dict[@"resData"] : dict;
+
+        // 小鸡厨房（小鸡大厨）：用自己的 callbackId 标记分流，不依赖页面状态，
+        // 避免和抽抽乐那套抢同一个回包。
+        NSString *kitchenRid = [NSString stringWithFormat:@"%@", dict[@"responseId"] ?: (dict[@"callbackId"] ?: @"")];
+        if ([kitchenRid containsString:@"_ktl_"]) {
+            NSArray *kt = [resData[@"farmTaskList"] isKindOfClass:NSArray.class] ? resData[@"farmTaskList"]
+                         : ([dict[@"farmTaskList"] isKindOfClass:NSArray.class] ? dict[@"farmTaskList"] : nil);
+            if (kt.count) [self handleKitchenTaskList:kt];
+            return;
+        }
+        if ([kitchenRid containsString:@"_ktf_"] || [kitchenRid containsString:@"_kta_"] || [kitchenRid containsString:@"_kte_"]) {
+            return;   // 厨房的完成/领奖/进厨房回包：不需要走庄园任务解析
+        }
         
         // 抽抽乐的权威指标：drawTimes = 当前可用抽奖次数（抽奖机接口回包字段）。
         // 只有这个数字变化，才说明自动做任务真的换来了抽奖机会，比猜任务名可靠得多。

@@ -109,8 +109,22 @@ static BOOL isLotteryURL(NSURL *url) {
 // 蚂蚁庄园·抽抽乐活动页识别。抽抽乐可能以独立 render 页或庄园内嵌 H5 形式出现，
 // 这里用多重宽松关键词覆盖；命中后复用庄园现有的 listFarmTask/doFarmTask/receiveFarmTaskAward
 // 体系"做任务攒抽奖机会"（与原插件森林寻宝完全同款，不自动消耗机会抽奖）。
+// 小鸡厨房 / 小鸡大厨页面识别。真机抓到的真实地址：
+// https://render.alipay.com/p/yuyan/180020380000000182/kitchen.html?kitchenScene=ai-kitchen
+// 注意：厨房和抽抽乐同属 appId 180020380000000182，所以必须先判厨房再判抽抽乐，
+// 否则进厨房会被当成抽抽乐页，跑去拉抽抽乐任务（早期版本就是这么误触发的）。
+static BOOL isKitchenURL(NSURL *url) {
+    if (!url) return NO;
+    NSString *text = [url.absoluteString lowercaseString];
+    if ([text containsString:@"kitchen.html"]) return YES;
+    if ([text containsString:@"kitchenscene"]) return YES;
+    if ([text containsString:@"aikitchen"]) return YES;
+    return NO;
+}
+
 static BOOL isChouchouURL(NSURL *url) {
     if (!url) return NO;
+    if (isKitchenURL(url)) return NO;   // 同一 render 主机，必须先排除厨房
     NSString *text = [url.absoluteString lowercaseString];
     // v3.3.1：真机抓到的抽抽乐真实页面特征（prizeMachine.html / 180020380000000182 / source=antfarm_villa）
     if ([text containsString:@"prizemachine"] ||
@@ -1623,6 +1637,9 @@ static void installEarnEnergyCollector(id controller) {
     
     UIButton *chouchouTasks = [self settingsButtonWithTitle:@"庄园抽抽乐" detail:@"进入抽抽乐自动做抽抽乐任务、领取抽奖机会；庄园饲料任务与游戏/捐赠类任务自动跳过（不自动抽奖）" icon:@"sparkles" action:nil];
     UISwitch *chouchouTasksSwitch = [[UISwitch alloc] init]; chouchouTasksSwitch.on = AntForestManager.sharedInstance.enableAutoChouchou; chouchouTasksSwitch.translatesAutoresizingMaskIntoConstraints = NO; [chouchouTasksSwitch addTarget:self action:@selector(toggleAutoChouchou:) forControlEvents:UIControlEventValueChanged]; [chouchouTasks addSubview:chouchouTasksSwitch];
+
+    UIButton *kitchenTasks = [self settingsButtonWithTitle:@"小鸡厨房（小鸡大厨）" detail:@"进入小鸡大厨自动做任务领食材（每日签到、看菜谱等）；游戏类与外卖红包等跳转任务自动跳过，不自动烹饪" icon:@"frying.pan" action:nil];
+    UISwitch *kitchenTasksSwitch = [[UISwitch alloc] init]; kitchenTasksSwitch.on = AntForestManager.sharedInstance.enableAutoKitchen; kitchenTasksSwitch.translatesAutoresizingMaskIntoConstraints = NO; [kitchenTasksSwitch addTarget:self action:@selector(toggleAutoKitchen:) forControlEvents:UIControlEventValueChanged]; [kitchenTasks addSubview:kitchenTasksSwitch];
     
     UIButton *observeOnly = [self settingsButtonWithTitle:@"观察模式（只记日志）" detail:@"打开后插件完全不操作：不发 RPC、不点按钮、不拉任务，只把页面自己发出的每个任务请求和回包原始记录下来。用于手动做一遍任务、把真实接口抓出来" icon:@"magnifyingglass" action:nil];
     UISwitch *observeOnlySwitch = [[UISwitch alloc] init]; observeOnlySwitch.on = AntForestManager.sharedInstance.enableObserveOnly; observeOnlySwitch.translatesAutoresizingMaskIntoConstraints = NO; [observeOnlySwitch addTarget:self action:@selector(toggleObserveOnly:) forControlEvents:UIControlEventValueChanged]; [observeOnly addSubview:observeOnlySwitch];
@@ -1630,7 +1647,7 @@ static void installEarnEnergyCollector(id controller) {
     UIButton *patrolNew = [self settingsButtonWithTitle:@"新版保护地（大富翁）" detail:@"手动进入保护地后自动完成更多巡护步数任务" icon:@"dice.fill" action:nil];
     UISwitch *patrolNewSwitch = [[UISwitch alloc] init]; patrolNewSwitch.on = AntForestManager.sharedInstance.enableAutoPatrolNew; patrolNewSwitch.translatesAutoresizingMaskIntoConstraints = NO; [patrolNewSwitch addTarget:self action:@selector(toggleAutoPatrolNew:) forControlEvents:UIControlEventValueChanged]; [patrolNew addSubview:patrolNewSwitch];
     
-    [contentView addSubview:schedule]; [contentView addSubview:step]; [contentView addSubview:water]; [contentView addSubview:revive]; [contentView addSubview:earn]; [contentView addSubview:ocean]; [contentView addSubview:oceanTasks]; [contentView addSubview:reward]; [contentView addSubview:aiFish]; [contentView addSubview:farmTasks]; [contentView addSubview:manorTasks]; [contentView addSubview:chouchouTasks]; [contentView addSubview:observeOnly]; [contentView addSubview:patrolNew];
+    [contentView addSubview:schedule]; [contentView addSubview:step]; [contentView addSubview:water]; [contentView addSubview:revive]; [contentView addSubview:earn]; [contentView addSubview:ocean]; [contentView addSubview:oceanTasks]; [contentView addSubview:reward]; [contentView addSubview:aiFish]; [contentView addSubview:farmTasks]; [contentView addSubview:manorTasks]; [contentView addSubview:chouchouTasks]; [contentView addSubview:kitchenTasks]; [contentView addSubview:observeOnly]; [contentView addSubview:patrolNew];
     [NSLayoutConstraint activateConstraints:@[
         [contentView.topAnchor constraintEqualToAnchor:scrollView.contentLayoutGuide.topAnchor],
         [contentView.leadingAnchor constraintEqualToAnchor:scrollView.contentLayoutGuide.leadingAnchor],
@@ -1657,7 +1674,8 @@ static void installEarnEnergyCollector(id controller) {
         [farmTasks.topAnchor constraintEqualToAnchor:aiFish.bottomAnchor constant:12], [farmTasks.leadingAnchor constraintEqualToAnchor:schedule.leadingAnchor], [farmTasks.trailingAnchor constraintEqualToAnchor:schedule.trailingAnchor], [farmTasks.heightAnchor constraintEqualToConstant:70],
         [manorTasks.topAnchor constraintEqualToAnchor:farmTasks.bottomAnchor constant:12], [manorTasks.leadingAnchor constraintEqualToAnchor:schedule.leadingAnchor], [manorTasks.trailingAnchor constraintEqualToAnchor:schedule.trailingAnchor], [manorTasks.heightAnchor constraintEqualToConstant:70],
         [chouchouTasks.topAnchor constraintEqualToAnchor:manorTasks.bottomAnchor constant:12], [chouchouTasks.leadingAnchor constraintEqualToAnchor:schedule.leadingAnchor], [chouchouTasks.trailingAnchor constraintEqualToAnchor:schedule.trailingAnchor], [chouchouTasks.heightAnchor constraintEqualToConstant:70],
-        [observeOnly.topAnchor constraintEqualToAnchor:chouchouTasks.bottomAnchor constant:12], [observeOnly.leadingAnchor constraintEqualToAnchor:schedule.leadingAnchor], [observeOnly.trailingAnchor constraintEqualToAnchor:schedule.trailingAnchor], [observeOnly.heightAnchor constraintEqualToConstant:70],
+        [kitchenTasks.topAnchor constraintEqualToAnchor:chouchouTasks.bottomAnchor constant:12], [kitchenTasks.leadingAnchor constraintEqualToAnchor:schedule.leadingAnchor], [kitchenTasks.trailingAnchor constraintEqualToAnchor:schedule.trailingAnchor], [kitchenTasks.heightAnchor constraintEqualToConstant:70],
+        [observeOnly.topAnchor constraintEqualToAnchor:kitchenTasks.bottomAnchor constant:12], [observeOnly.leadingAnchor constraintEqualToAnchor:schedule.leadingAnchor], [observeOnly.trailingAnchor constraintEqualToAnchor:schedule.trailingAnchor], [observeOnly.heightAnchor constraintEqualToConstant:70],
         [patrolNew.topAnchor constraintEqualToAnchor:observeOnly.bottomAnchor constant:12], [patrolNew.leadingAnchor constraintEqualToAnchor:schedule.leadingAnchor], [patrolNew.trailingAnchor constraintEqualToAnchor:schedule.trailingAnchor], [patrolNew.heightAnchor constraintEqualToConstant:70],
         [patrolNew.bottomAnchor constraintEqualToAnchor:contentView.bottomAnchor constant:-24],
         
@@ -1670,6 +1688,7 @@ static void installEarnEnergyCollector(id controller) {
         [farmTasksSwitch.trailingAnchor constraintEqualToAnchor:farmTasks.trailingAnchor constant:-18], [farmTasksSwitch.centerYAnchor constraintEqualToAnchor:farmTasks.centerYAnchor],
         [manorTasksSwitch.trailingAnchor constraintEqualToAnchor:manorTasks.trailingAnchor constant:-18], [manorTasksSwitch.centerYAnchor constraintEqualToAnchor:manorTasks.centerYAnchor],
         [chouchouTasksSwitch.trailingAnchor constraintEqualToAnchor:chouchouTasks.trailingAnchor constant:-18], [chouchouTasksSwitch.centerYAnchor constraintEqualToAnchor:chouchouTasks.centerYAnchor],
+        [kitchenTasksSwitch.trailingAnchor constraintEqualToAnchor:kitchenTasks.trailingAnchor constant:-18], [kitchenTasksSwitch.centerYAnchor constraintEqualToAnchor:kitchenTasks.centerYAnchor],
         [observeOnlySwitch.trailingAnchor constraintEqualToAnchor:observeOnly.trailingAnchor constant:-18], [observeOnlySwitch.centerYAnchor constraintEqualToAnchor:observeOnly.centerYAnchor],
         [patrolNewSwitch.trailingAnchor constraintEqualToAnchor:patrolNew.trailingAnchor constant:-18], [patrolNewSwitch.centerYAnchor constraintEqualToAnchor:patrolNew.centerYAnchor],
     ]];
@@ -1795,6 +1814,7 @@ static void installEarnEnergyCollector(id controller) {
 }
 
 - (void)toggleAutoChouchou:(UISwitch *)sender { AntForestManager.sharedInstance.enableAutoChouchou = sender.on; [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"enableAutoChouchou"]; [AntForestManager.sharedInstance recordStage:[NSString stringWithFormat:@"庄园抽抽乐 · 自动做任务已%@（%@）", sender.on ? @"开启" : @"关闭", sender.on ? @"进页面自动做任务并领机会，游戏/捐赠任务跳过" : @"不再自动做任务"]]; }
+- (void)toggleAutoKitchen:(UISwitch *)sender { AntForestManager.sharedInstance.enableAutoKitchen = sender.on; [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"enableAutoKitchen"]; [AntForestManager.sharedInstance recordStage:[NSString stringWithFormat:@"小鸡厨房 · 自动做任务已%@（%@）", sender.on ? @"开启" : @"关闭", sender.on ? @"进小鸡大厨自动做任务领食材，游戏/外卖红包跳过，不自动烹饪" : @"不再自动做任务"]]; }
 - (void)toggleAutoPatrolNew:(UISwitch *)sender { AntForestManager.sharedInstance.enableAutoPatrolNew = sender.on; [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"enableAutoPatrolNew"]; [AntForestManager.sharedInstance recordStage:[NSString stringWithFormat:@"新版保护地（大富翁） · 功能已%@", sender.on ? @"开启" : @"关闭"]]; }
 - (void)close {
     [NSNotificationCenter.defaultCenter removeObserver:self name:@"AFChanceLedgerDidUpdate" object:nil];
@@ -1979,7 +1999,7 @@ static void installEarnEnergyCollector(id controller) {
 
     [self.view addSubview:grabber];
     UILabel *versionLabel = [[UILabel alloc] init];
-    versionLabel.text = @"当前版本：v3.3.18-chouche（抽抽乐自动任务版）";
+    versionLabel.text = @"当前版本：v3.3.19-chouche（抽抽乐+小鸡大厨）";
     versionLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
     versionLabel.textColor = [UIColor systemGray2Color];
     versionLabel.textAlignment = NSTextAlignmentCenter;
@@ -2548,6 +2568,7 @@ static void initializeManager(void) {
     manager.enableAutoFarmTasks = [defaults objectForKey:@"enableAutoFarmTasks"] ? [defaults boolForKey:@"enableAutoFarmTasks"] : YES;
     manager.enableAutoManor = [defaults objectForKey:@"enableAutoManor"] ? [defaults boolForKey:@"enableAutoManor"] : YES;
     manager.enableAutoChouchou = [defaults objectForKey:@"enableAutoChouchou"] ? [defaults boolForKey:@"enableAutoChouchou"] : YES;
+    manager.enableAutoKitchen = [defaults objectForKey:@"enableAutoKitchen"] ? [defaults boolForKey:@"enableAutoKitchen"] : YES;
     manager.enableObserveOnly = [defaults boolForKey:@"enableObserveOnly"];
     manager.enableAutoPatrol = NO;
     manager.enableAutoPatrolNew = [defaults objectForKey:@"enableAutoPatrolNew"] ? [defaults boolForKey:@"enableAutoPatrolNew"] : YES;
@@ -2631,7 +2652,7 @@ static void portViewDidAppear(id self, SEL _cmd, BOOL animated) {
     // 🐔 抽抽乐适配探针：开启庄园开关时，把当前 H5 页面真实 URL 写入常规日志，
     // 便于真机确认抽抽乐页面网址（同一网址只记一次，避免刷屏）。
     // 注意：recordProbeLog 在 AntForestManager.m 里被编译开关关闭，必须走 recordStage。
-    if ((manager.enableAutoManor || manager.enableAutoChouchou) && url.absoluteString.length) {
+    if ((manager.enableAutoManor || manager.enableAutoChouchou || manager.enableAutoKitchen) && url.absoluteString.length) {
         static NSString *lastProbedPageURL = nil;
         if (![lastProbedPageURL isEqualToString:url.absoluteString]) {
             lastProbedPageURL = [url.absoluteString copy];
@@ -2808,7 +2829,7 @@ static void portViewDidAppear(id self, SEL _cmd, BOOL animated) {
             });
         }
     }
-    if ([AntForestManager isManorURL:url] && (manager.enableAutoManor || manager.enableAutoChouchou)) {
+    if ([AntForestManager isManorURL:url] && (manager.enableAutoManor || manager.enableAutoChouchou || manager.enableAutoKitchen)) {
         id bridge = rewardBridgeFromController(self) ?: forestBridgeFromController(self);
         if (bridge && [bridge respondsToSelector:@selector(_doFlushMessageQueue:url:)]) {
             BOOL isFirstBind = (manager.manorBridge != bridge);
@@ -2865,6 +2886,17 @@ static void portViewDidAppear(id self, SEL _cmd, BOOL animated) {
             [manager startChouchouDiscovery];
         });
         // 抽抽乐任务场景码已确认（ANTFARM_VILLA_TASK），不再发探测请求，避免多余 RPC 与日志噪音
+    }
+    // 小鸡厨房·小鸡大厨：独立开关。进页面自动做任务攒食材（不自动烹饪；游戏、外卖红包等跳转任务跳过）
+    if (isKitchenURL(url) && manager.enableAutoKitchen) {
+        id bridge = rewardBridgeFromController(self) ?: forestBridgeFromController(self);
+        if (bridge && [bridge respondsToSelector:@selector(_doFlushMessageQueue:url:)]) {
+            manager.manorBridge = bridge;
+            [manager markManorPageActive:url.absoluteString];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [manager startKitchenLoop];
+            });
+        }
     }
     addLogButton(self, revealLeaf);
 }
@@ -3266,7 +3298,7 @@ static id portTransformResponseData(id self, SEL _cmd, id value) {
             }
             [manager handleFarmResponse:dict ?: resData];
         }
-        if (isManor && (manager.enableAutoManor || manager.enableAutoChouchou)) {
+        if (isManor && (manager.enableAutoManor || manager.enableAutoChouchou || manager.enableAutoKitchen)) {
             // ManorProbe-RPC-REQ: 庄园自动化由 handleManorResponse 与静默 RPC 驱动
             BOOL isFirstBind = (manager.manorBridge != self);
             manager.manorBridge = self;

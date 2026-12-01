@@ -75,6 +75,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (assign, nonatomic) BOOL enableAutoFarmTasks; // 芭芭农场做任务集肥料与小鸡肥料自动领取
 @property (assign, nonatomic) BOOL enableAutoManor; // 蚂蚁庄园全自动日常（签到、小课堂答题、领饲料、喂小鸡与收肥料）
 @property (assign, nonatomic) BOOL enableAutoChouchou; // 庄园·抽抽乐自动做任务攒抽奖机会（不自动抽奖）
+@property (assign, nonatomic) BOOL enableAutoKitchen; // 小鸡厨房·小鸡大厨自动做任务攒食材
 @property (assign, nonatomic) BOOL enableObserveOnly; // 观察模式：停掉所有主动操作，只被动记录页面自发的 RPC 请求与回包
 @property (assign, nonatomic) BOOL chouchouPageActive; // 当前停留页面是否为抽抽乐活动页
 @property (nonatomic, copy) NSString *chouchouSceneCode; // 抽抽乐任务专属 sceneCode（从页面真实请求里抓到的，非 ANTFARM）
@@ -179,6 +180,14 @@ NS_ASSUME_NONNULL_BEGIN
 -(void)doVillaFarmTaskWithBizKey:(NSString *)bizKey taskSceneCode:(NSString *)taskSceneCode;
 -(void)receiveVillaOrchardVisitAward;
 -(void)receiveVillaTaskAwardWithTask:(NSDictionary *)task taskSceneCode:(NSString *)taskSceneCode;
+
+// 小鸡厨房（小鸡大厨）—— 参数来自 2026-12-01 真机抓包
+-(void)startKitchenLoop;
+-(void)enterAiKitchenOnce;
+-(void)queryKitchenTasks;
+-(void)handleKitchenTaskList:(NSArray *)list;
+-(void)finishKitchenTaskWithBizKey:(NSString *)bizKey;
+-(void)receiveKitchenTaskAwardWithTask:(NSDictionary *)task;
 
 -(void)queryTotalRank;
 -(void)queryRobFlag:(NSString*)uids;
