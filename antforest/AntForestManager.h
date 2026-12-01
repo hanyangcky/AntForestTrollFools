@@ -186,6 +186,7 @@ NS_ASSUME_NONNULL_BEGIN
 -(void)enterAiKitchenOnce;
 -(void)queryKitchenTasks;
 -(void)handleKitchenTaskList:(NSArray *)list;
+-(void)hintKitchenManualTask:(NSString *)bizKey title:(NSString *)title;
 -(void)finishKitchenTaskWithBizKey:(NSString *)bizKey;
 -(void)receiveKitchenTaskAwardWithTask:(NSDictionary *)task;
 

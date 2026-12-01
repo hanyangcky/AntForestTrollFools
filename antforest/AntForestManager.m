@@ -6757,6 +6757,23 @@ static NSString *const kKitchenSceneCode = @"ANTFARM_AI_KITCHEN_TASK";
     [self recordStage:[NSString stringWithFormat:@"🍳 小鸡厨房：已领取食材「%@」×%ld", task[@"title"] ?: bizKey, (long)count]];
 }
 
+// 跳转型任务（点淘逛一逛、外卖红包、小程序）插件做不了，但要让用户知道"哪些要你手动点"。
+// 每天每个任务只提示一次，避免刷屏。
+- (void)hintKitchenManualTask:(NSString *)bizKey title:(NSString *)title {
+    if (!bizKey.length) return;
+    static NSMutableSet<NSString *> *hinted = nil;
+    static NSString *hintedDate = nil;
+    NSString *today = getCurrentDateString();
+    if (!hinted || ![hintedDate isEqualToString:today]) {
+        hinted = [NSMutableSet set];
+        hintedDate = [today copy];
+    }
+    if ([hinted containsObject:bizKey]) return;
+    [hinted addObject:bizKey];
+    if (hinted.count > 3) return;
+    [self recordStage:[NSString stringWithFormat:@"🍳 小鸡厨房：「%@」需要你手动跳过去完成，做完回来插件会自动领食材", title.length ? title : bizKey]];
+}
+
 - (void)handleKitchenTaskList:(NSArray *)list {
     if (self.enableObserveOnly) return;
     if (!self.enableAutoKitchen) return;
@@ -6777,19 +6794,28 @@ static NSString *const kKitchenSceneCode = @"ANTFARM_AI_KITCHEN_TASK";
         NSString *title = [NSString stringWithFormat:@"%@", task[@"title"] ?: @""];
         if (!bizKey.length || [bizKey isEqualToString:@"(null)"]) continue;
 
-        // 游戏类：一律跳过（用户明确要求）
-        BOOL isGame = [lvl2 isEqualToString:@"Game"] || task[@"categorizationParamModel"] != nil ||
-                      [bizKey containsString:@"GAME"] || [bizKey hasPrefix:@"cclyx"];
-        if (isGame) { skipCnt++; continue; }
-        // 跳转类：外卖红包、小程序等，需要真实进入目标页，跳过
-        BOOL isJump = [inner isEqualToString:@"JUMP"] || [lvl2 isEqualToString:@"In_App"] ||
-                      (target.length && [target containsString:@"startapp"] && ![target containsString:@"20000067"]);
-        if (isJump) { skipCnt++; continue; }
-
+        // 领奖优先：只要状态是 FINISHED 且还有可领数量，就领 —— 不管它是哪一类。
+        // 真机实证（点淘任务 AI_KITCHEN_diantao1027）：跳转型任务没有 finishTask，
+        // 完成状态是目标 App 自己上报的，回到厨房后只差一次 receiveTaskAward。
         if ([status isEqualToString:@"FINISHED"]) {
             if ([task[@"canReceiveAwardCount"] integerValue] > 0) [claims addObject:task];
             continue;
         }
+        if (![status isEqualToString:@"TODO"]) continue;
+
+        // 游戏类：不做（用户明确要求）
+        BOOL isGame = [lvl2 isEqualToString:@"Game"] || task[@"categorizationParamModel"] != nil ||
+                      [bizKey containsString:@"GAME"] || [bizKey hasPrefix:@"cclyx"];
+        if (isGame) { skipCnt++; continue; }
+        // 跳转类：外卖红包、点淘、小程序等，必须真实进入目标页才算完成，插件只负责事后领奖
+        BOOL isJump = [inner isEqualToString:@"JUMP"] || [lvl2 isEqualToString:@"In_App"] ||
+                      (target.length && [target containsString:@"startapp"] && ![target containsString:@"20000067"]);
+        if (isJump) {
+            skipCnt++;
+            [self hintKitchenManualTask:bizKey title:title];
+            continue;
+        }
+
         if ([status isEqualToString:@"TODO"]) {
             if (!([mode isEqualToString:@"VIEW"] || [mode isEqualToString:@"TRIGGER"])) { skipCnt++; continue; }
             [todos addObject:task];
