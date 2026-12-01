@@ -6701,7 +6701,8 @@ static NSString *const kKitchenSceneCode = @"ANTFARM_AI_KITCHEN_TASK";
     if (now - lastKitchenLoop < 25) return;   // 防止重复进入页面时叠加多轮
     lastKitchenLoop = now;
     [self recordStage:@"🍳 小鸡厨房：已进入小鸡大厨，开始自动做任务攒食材（游戏、外卖红包等跳转任务跳过；不自动烹饪）"];
-    [self enterAiKitchenOnce];
+    // 不再主动发 enterAiKitchen：那是页面自己的初始化请求，需要"预加载实例"已就绪，
+    // 发早了服务端会回「未找到预加载实例」。页面打开时它自己会发，我们只负责拉任务。
     // 页面刚开时 Bridge 与任务列表可能都还没就绪，分 6 轮兜底拉取（每轮 12 秒）
     for (NSInteger i = 0; i < 6; i++) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((2.0 + i * 12.0) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -6964,7 +6965,14 @@ static BOOL isChouchouScopedTask(NSString *bizKey, NSString *title, NSDictionary
     // SHANGYEHUA_DAILY_DRAW_TIMES（每日次数）等，bizKey 以 shangyehua_ 开头且不带 ip_ 前缀。
     // 旧规则里 containsString:@"draw" 把 SHANGYEHUA_DAILY_DRAW_TIMES 误判成抽抽乐任务，
     // 结果在庄园页用 ANTFARM_VILLA_TASK 去发它，服务端回 307 任务不存在。
-    if ([key hasPrefix:@"shangyehua_"]) return NO;
+    // 庄园版同源任务不算抽抽乐：SHANGYEHUA_90_1（去杂货铺 90g 饲料）。
+    // 但抽抽乐「手作暖冬」的 bizKey 也叫 SHANGYEHUA_DAILY_DRAW_TIMES（奖励 1 次机会），
+    // 也被 hasPrefix:@"shangyehua_" 一刀切掉过 —— 真机日志里它的任务样本一直是 TODO 却从不派发。
+    // 现在只有不带 draw/exchange/chance 的 shangyehua_* 才算庄园饲料版。
+    if ([key hasPrefix:@"shangyehua_"]) {
+        if ([key containsString:@"draw"] || [key containsString:@"exchange"] || [key containsString:@"chance"]) return YES;
+        return NO;
+    }
     if ([key containsString:@"chouchou"] || [key containsString:@"chouchoule"]) return YES;
     if ([key containsString:@"ccl"]) return YES;              // ccl_* / ipccl_* / IPccl_* / cclyx_*
     if ([key hasPrefix:@"ip_"]) return YES;                    // IP_SHANGYEHUA_TASK / IP_EXCHANGE_TASK_180 / IP_SIGN_FREE
